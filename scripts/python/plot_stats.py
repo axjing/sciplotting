@@ -60,6 +60,17 @@ def generate_synthetic_data(plot_type: str) -> pd.DataFrame:
         y = 2.4 * x + 5.5 + noise
         return pd.DataFrame({"Biomarker_X": np.round(x, 2), "Activity_Y": np.round(y, 2)})
 
+    elif plot_type == "paired":
+        n_subjects = 12
+        before = np.random.normal(50.0, 8.0, n_subjects)
+        delta = np.random.normal(18.0, 5.0, n_subjects)
+        after = before + delta
+        return pd.DataFrame({
+            "Subject": [f"Subj_{i+1:02d}" for i in range(n_subjects)],
+            "Before": np.round(before, 2),
+            "After": np.round(after, 2),
+        })
+
     return pd.DataFrame()
 
 
@@ -266,9 +277,9 @@ def main():
     parser = argparse.ArgumentParser(description="顶刊定量统计图生成器 (plot_stats.py)")
     parser.add_argument(
         "--type",
-        choices=["bar", "box", "violin", "line", "scatter"],
+        choices=["bar", "box", "violin", "line", "scatter", "paired"],
         default="bar",
-        help="统计图类型: bar (柱状图), box (箱线图), violin (小提琴图), line (时间线), scatter (散点回归)",
+        help="统计图类型: bar (柱状图), box (箱线图), violin (小提琴图), line (时间线), scatter (散点回归), paired (前后配对连线图)",
     )
     parser.add_argument("--data", type=str, default=None, help="输入数据 CSV 路径 (缺省时自动生成演示数据)")
     parser.add_argument("--journal", type=str, default="nature-single", help="目标期刊预设 (如 nature-single, cell-single)")
@@ -312,6 +323,19 @@ def main():
     elif args.type == "scatter":
         cols = list(df.columns)
         plot_scatter(df, colors, ax, cols[0], cols[1])
+    elif args.type == "paired":
+        from global_style import plot_paired_comparison
+        cols = list(df.columns)
+        b_col, a_col = (cols[1], cols[2]) if len(cols) >= 3 else ("Before", "After")
+        plot_paired_comparison(
+            ax,
+            df[b_col].values,
+            df[a_col].values,
+            group_names=(b_col, a_col),
+            color_before=colors[0],
+            color_after=colors[2] if len(colors) > 2 else "#E15759",
+        )
+        ax.set_ylabel("Normalized Measure (a.u.)")
 
     # 导出与保存
     save_figure(fig, args.output)

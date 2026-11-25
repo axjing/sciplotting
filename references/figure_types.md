@@ -1,31 +1,62 @@
-# 六大类科研配图定义、适用场景与最佳实践指南
+# 顶刊与顶会科研配图定义、设计准则与最佳实践指南
 
-科研配图是论文论据传递与学术交流的第一媒介。顶刊审稿人对配图的科学严谨性、信息密度与美学标准有着极高的期待。本指南详述 6 大类科研配图的分类特征、设计规范与避坑要点。
+科研配图是论文论据传递与学术交流的第一媒介。顶级机构（DeepMind, OpenAI, Anthropic, DeepSeek, Nature Portfolio, Science/AAAS）对科研配图有着近乎苛刻的标准：**极高的数据-油墨比（Data-Ink Ratio）、绝对的自包含性（Self-Containment）、无可挑剔的统计真实性、与正文完全统一的排版物理学。**
+
+---
+
+## 0. 核心元规则：图表自包含性与四段式图注 (Self-Containment & 4-Part Caption)
+
+在顶级学术论文审稿中，第一铁律是：**“图表必须自成一体，审稿人脱离正文亦能完全理解（Figures must be completely self-contained）”**。
+
+每幅主图在生成代码的同时，必须配套生成标准的四段式图注草稿：
+1. **核心科学结论标题 (Takeaway Title)**：以粗体短语陈述该图传达的核心结论（例：**`Fig. 2 | Model-X achieves Pareto efficiency and state-of-the-art generalization.`**），切忌使用平铺直叙的“XX对YY的影响”；
+2. **实验设计与环境背景 (Context & Methodology)**：简明陈述实验条件、数据集或队列背景、自变量与因变量；
+3. **统计学与不确定性严密定义 (Statistical & Uncertainty Rigor)**：
+   - 显式声明样本量 $n$（如 $n=6$ independent runs / replicates）；
+   - 严密定义误差棒含义（如 `Data represent mean ± s.d.` 或 `median ± IQR` 或 `95% bootstrap confidence intervals across 10,000 resamples`）；
+   - 明确统计检验方法（如 `Two-tailed unpaired Welch's t-test` 或 `Log-rank Mantel-Cox test`）及显著性阈值；
+4. **图元、缩写与视觉编码释义 (Encodings & Legend Definitions)**：
+   - 详细定义图内的特殊标记、星号含义（`*P < 0.05`, `**P < 0.01`）、线型含义与非通用缩写。
 
 ---
 
 ## 1. 定量数据统计图 (Quantitative Statistical Figures)
 
-### 1.1 核心定义与子类型
-用于展示离散分组的样本数据对比、趋势演变与统计显著性。
-- **柱状图 + 散点叠加 (Superimposed Bar-Scatter)**：展示均值、标准误并显式展示所有生物学独立样本点（$n \ge 3$ 时强制要求叠加密度点）。
-- **箱线图 (Boxplot) 与小提琴图 (Violin Plot)**：展示非正态分布大样本（$n > 20$）的中位数、四分位间距与概率密度。
-- **折线图 (Line / Time-series Plot)**：展示动力学过程、时间序列衰减、浓度响应曲线（IC50/EC50）。
-- **散点图与相关性拟合 (Scatter & Regression Plot)**：展示两连续变量的皮尔逊/斯皮尔曼相关性，标明 $R^2$ 与 $P$ 值。
-- **生存分析曲线 (Kaplan-Meier Curve)**：展示两组或多组生存概率，必须配带下方风险人群表 (Number at risk)。
+### 1.1 统计表达与不确定性决策树 (Uncertainty Decision Tree)
 
-### 1.2 排版规范与配色原则
-- **配色**：
-  - 对照组（Vehicle/Control/WT）固定采用冷灰色、低饱和蓝；
-  - 实验处理组（Treatment/KO/Disease）采用对比暖色（如珊瑚红、橙棕）；
-  - 首选 `nature_main_5` 或 `okabe_ito_8`。
-- **线条**：坐标轴 0.8 pt，刻度线 0.6 pt 外凸，数据线 1.2 pt。
-- **显著性标注**：使用 bracket 连线标定比较组，统一使用：`*P < 0.05`, `**P < 0.01`, `***P < 0.001`, `ns` (not significant)。
+```
+确定要展示的统计分布类型
+│
+├── A. 极小样本 (n < 5)
+│   └── 强制红线：严禁绘制箱线图、小提琴图或纯柱状图！
+│   └── 正确做法：纯散点蜂群图 (Dot Plot / Strip Plot)，中间叠加一条粗横线代表均值或中位数。
+│
+├── B. 前后对照 / 配对实验 (Paired Experimental Design)
+│   └── 强制红线：严禁绘制独立的双柱状图或独立箱线图！
+│   └── 正确做法：配对斜率连线图 (Paired Slopegraph / Connected Points)，
+│       用细灰线将每一位个体的前后状态连接起来，清晰呈现个体内部演变。
+│
+├── C. 描述生物/物理个体的真实分散范围 (Variability of Population)
+│   └── 统计度量：采用 标准差 (Standard Deviation, SD) 或 四分位距 (IQR)。
+│   └── 语义：告知读者 68% 或 50% 的个体落在什么区间内。
+│
+├── D. 比较两组均值估计的统计学可靠性 (Uncertainty of Mean Estimate)
+│   └── 统计度量：采用 95% 置信区间 (95% CI) 或 标准误 (SEM)。
+│   └── 现代 AI 推荐：采用 10,000 次重采样的分层 Bootstrap 95% 置信区间带。
+│
+└── E. 大样本非正态 / 重尾分布 (n > 30, 如强化学习奖励、长文本 Token 分布)
+    └── 统计度量：箱线图叠加真实离散点、截断分位数均值 (IQM) 或小提琴图。
+    └── 小提琴图约束：必须内置中位数横线与 IQR 骨架，严禁使用纯核密度外壳（防止 KDE 带宽虚饰双峰）。
+```
+
+### 1.2 Tufte 高信噪比准则：直接标注优先于孤立图例 (Direct Labeling)
+- **拒绝视线跳跃**：在折线图、生长曲线、标度律曲线中，**优先在每条曲线的终点右侧直接标注组别名或模型名**（Line-end Callouts），避免读者在右上角图例框和图内线条之间来回反复扫描；
+- 仅当曲线终点极度聚集碰撞、且力导向避让算法无法分开时，才降级使用右上角紧凑图例。
 
 ### 1.3 避坑红线 (Red Flags)
-1. ❌ **严禁光秃柱状图 (Dynamite Plunger Plots)**：仅有柱子和误差线，隐藏了样本分布和 $n$ 值（Nature 与 JBC 明令禁止纯柱状图展示小样本）。
-2. ❌ **严禁随意截断纵坐标轴 (Broken Axis)**：通过故意切断 y 轴放大微小差异被视为学术不端嫌疑；若必须截断需在折断处画出明确波浪双斜线，且下半部不得隐匿。
-3. ❌ **严禁混淆 SD 与 SEM**：图例中必须明确写明误差棒含义（“Data represent mean ± s.e.m. from $n=5$ independent biological replicates”）。
+1. ❌ **严禁光秃柱状图 (Dynamite Plunger Plots)**：仅有柱子加一根 T 型误差棒，隐藏了样本分布和 $n$ 值。小样本 $n \le 20$ 必须叠加密度散点。
+2. ❌ **严禁隐匿非零 Y 轴起点 (Zero Baseline Violations)**：柱状图的高度直接对应数值大小，Y 轴底端**必须从 0 开始**；若必须局部放大，改用折线图或点图，或在折断处绘制显式的破轴波浪双斜线。
+3. ❌ **严禁混淆 SD 与 SEM**：图注中必须明确写明误差棒含义，不可混用。
 
 ---
 

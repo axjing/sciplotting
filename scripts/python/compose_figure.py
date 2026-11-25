@@ -24,6 +24,11 @@ from global_style import (
     apply_journal_style,
     get_figsize,
     save_figure,
+    align_axis_labels,
+    direct_label_lines,
+    generate_latex_snippet,
+    get_semantic_palette,
+    auto_repel_labels,
 )
 
 
@@ -159,8 +164,49 @@ class FigureComposer:
 
     def save(self, filepath: str, dpi: int = 600):
         """导出出版级多子图拼版文件"""
+        align_axis_labels(self.fig)
         save_figure(self.fig, filepath, dpi=dpi)
         plt.close(self.fig)
+
+    def generate_caption_draft(
+        self,
+        headline: str,
+        context: str,
+        stats_def: str,
+        encodings: str,
+        fig_label: str = "Fig. 1"
+    ) -> str:
+        """
+        生成符合顶刊与顶会自包含性规范的标准四段式图注草稿 (4-Part Figure Caption):
+        1. 核心结论标题 (Takeaway Headline Title)
+        2. 实验背景与方法 (Context & Methodology)
+        3. 样本量与不确定性严谨定义 (Statistical & Uncertainty Rigor)
+        4. 视觉编码、缩写与符号释义 (Visual Encodings & Symbol Glossary)
+        """
+        panels_str = f"a–{self.get_panel_label(max(0, len(self.panels) - 1))}"
+        caption = (
+            f"**{fig_label} | {headline.strip()}**\n\n"
+            f"**{panels_str}**, {context.strip()} "
+            f"{stats_def.strip()} "
+            f"{encodings.strip()}"
+        )
+        return caption
+
+    def to_latex_snippet(
+        self,
+        image_path: str,
+        headline: str,
+        context: str,
+        stats_def: str,
+        encodings: str,
+        label: str = "fig:main",
+        is_double_column: Optional[bool] = None
+    ) -> str:
+        """生成开箱即贴的 Overleaf / LaTeX 代码块"""
+        caption = self.generate_caption_draft(headline, context, stats_def, encodings)
+        if is_double_column is None:
+            is_double_column = "double" in self.journal or "1.5" in self.journal
+        return generate_latex_snippet(image_path, caption, label=label, is_double_column=is_double_column)
 
 
 # =========================================================================
@@ -262,14 +308,117 @@ def build_demo_figure(journal: str = "nature-double", output_path: str = "Fig1_c
     print(f"[OK] Master composite figure successfully built: {output_path}")
 
 
+def _hero_schematic_panel(ax):
+    """绘制高信噪比方法机制/算法数据流"""
+    import matplotlib.patches as patches
+    ax.axis("off")
+    # 输入模块
+    p1 = patches.FancyBboxPatch((0.04, 0.45), 0.25, 0.40, boxstyle="round,pad=0.04", facecolor="#F8F9FA", edgecolor="#94A3B8", lw=0.8)
+    # 核心创新模块 (强调色 #E15759)
+    p2 = patches.FancyBboxPatch((0.37, 0.40), 0.28, 0.50, boxstyle="round,pad=0.04", facecolor="#FEE2E2", edgecolor="#E15759", lw=1.0)
+    # 输出表型
+    p3 = patches.FancyBboxPatch((0.73, 0.45), 0.23, 0.40, boxstyle="round,pad=0.04", facecolor="#F0FDF4", edgecolor="#16A34A", lw=0.8)
+
+    ax.add_patch(p1)
+    ax.add_patch(p2)
+    ax.add_patch(p3)
+
+    ax.text(0.165, 0.65, "Input Data /\nRaw Tokens", ha="center", va="center", fontsize=6.0, color="#262626")
+    ax.text(0.51, 0.68, "Proposed\nArchitecture", ha="center", va="center", fontsize=6.2, fontweight="bold", color="#B91C1C")
+    ax.text(0.51, 0.50, "(Low-rank Latent\nCompression)", ha="center", va="center", fontsize=5.0, color="#7F1D1D")
+    ax.text(0.845, 0.65, "High-Fidelity\nPrediction", ha="center", va="center", fontsize=6.0, color="#166534")
+
+    # 连线箭头
+    a1 = patches.FancyArrowPatch((0.29, 0.65), (0.37, 0.65), arrowstyle="-|>,head_length=3.5,head_width=2.5", color="#262626", lw=0.8)
+    a2 = patches.FancyArrowPatch((0.65, 0.65), (0.73, 0.65), arrowstyle="-|>,head_length=3.5,head_width=2.5", color="#E15759", lw=1.0)
+    ax.add_patch(a1)
+    ax.add_patch(a2)
+
+    ax.text(0.5, 0.18, "End-to-End Computational Pipeline", ha="center", fontsize=6.0, color="#64748B", style="italic")
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+
+
+def _hero_pareto_panel(ax):
+    """绘制破局性定量标杆对比 (自动斥力避让标签)"""
+    import numpy as np
+    models = ["Baseline-Small", "Baseline-Med", "Baseline-Large", "Ours-7B", "Ours-32B", "Competitor-A", "Competitor-B"]
+    latencies = [15.0, 32.0, 68.0, 28.0, 52.0, 45.0, 80.0]
+    accuracies = [52.0, 64.0, 71.5, 75.8, 83.2, 66.0, 72.8]
+
+    # 语义色彩绑定
+    pal_map = get_semantic_palette(models, proposed_names=["Ours-7B", "Ours-32B"], baseline_names=["Baseline-Small", "Baseline-Med", "Baseline-Large"])
+
+    for m, x, y in zip(models, latencies, accuracies):
+        c = pal_map[m]
+        size = 38 if "Ours" in m else 22
+        ax.scatter(x, y, color=c, edgecolors="#262626", s=size, lw=0.8, zorder=3)
+
+    # 帕累托前沿线
+    px = [15.0, 28.0, 52.0]
+    py = [52.0, 75.8, 83.2]
+    ax.step(px, py, where="post", color="#E15759", linestyle="--", lw=1.0, zorder=2)
+
+    # 自动避让标签
+    auto_repel_labels(ax, latencies, accuracies, models, fontsize=5.8, color="#262626")
+
+    ax.set_xlabel(r"$\mathrm{Latency}\ /\ (\mathrm{ms}\cdot\mathrm{token}^{-1})$")
+    ax.set_ylabel(r"$\mathrm{Accuracy}\ (\%)$")
+    ax.set_xlim(10, 95)
+    ax.set_ylim(45, 90)
+
+
+def build_hero_figure(journal: str = "nature-double", output_path: str = "Fig1_hero.pdf") -> Dict:
+    """
+    构建顶级学术论文 Figure 1 'Hero/Teaser' 门面复合大图:
+    - a (左侧 55% 宽): 核心算法架构或机制流程图 (纯 Python 矢量生成)
+    - b (右侧 45% 宽): 核心破局定量基准与帕累托前沿 (带自动避让标签)
+    """
+    composer = FigureComposer(
+        journal=journal,
+        nrows=1,
+        ncols=2,
+        aspect_ratio=0.42,
+        wspace=0.32,
+        width_ratios=[1.2, 1.0]
+    )
+
+    composer.add_subplot(0, 0, plot_func=_hero_schematic_panel)
+    composer.add_subplot(0, 1, plot_func=_hero_pareto_panel)
+    composer.save(output_path)
+
+    headline = "Proposed architecture achieves Pareto optimality in latency-accuracy efficiency."
+    context = "System pipeline overview (a) and empirical Pareto frontier comparison across 7 model configurations on standardized evaluation benchmark (b)."
+    stats_def = "Markers represent point estimates over n=5 evaluation seeds."
+    encodings = "Red dashed step line indicates non-dominated Pareto frontier; red markers highlight our proposed architecture."
+
+    caption = composer.generate_caption_draft(headline, context, stats_def, encodings)
+    latex_snip = composer.to_latex_snippet(
+        output_path,
+        headline=headline,
+        context=context,
+        stats_def=stats_def,
+        encodings=encodings,
+        label="fig:hero"
+    )
+
+    print(f"[OK] Figure 1 Hero composite successfully built: {output_path}")
+    return {"output": output_path, "caption": caption, "latex_snippet": latex_snip}
+
+
 def main():
     parser = argparse.ArgumentParser(description="顶刊多子图拼版编排器 (compose_figure.py)")
     parser.add_argument("--journal", type=str, default="nature-double", help="目标期刊预设 (如 nature-double, science-double, cell-double)")
     parser.add_argument("--output", type=str, default="Fig1_composite.pdf", help="导出文件路径 (支持 .pdf, .svg, .png, .tiff)")
+    parser.add_argument("--hero", action="store_true", help="构建 Figure 1 Hero 门面复合大图 (左机制流 + 右帕累托)")
     parser.add_argument("--demo", action="store_true", default=True, help="运行完整四子图拼版演示")
     args = parser.parse_args()
 
-    build_demo_figure(journal=args.journal, output_path=args.output)
+    if args.hero:
+        res = build_hero_figure(journal=args.journal, output_path=args.output)
+        print("\n" + res["latex_snippet"])
+    else:
+        build_demo_figure(journal=args.journal, output_path=args.output)
 
 
 if __name__ == "__main__":

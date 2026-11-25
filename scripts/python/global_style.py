@@ -9,6 +9,7 @@ import json
 import os
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+import numpy as np
 from typing import Dict, List, Optional, Tuple, Union
 
 # 路径常量
@@ -16,17 +17,30 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_ROOT = os.path.abspath(os.path.join(SCRIPT_DIR, "..", ".."))
 PALETTES_JSON_PATH = os.path.join(SKILL_ROOT, "assets", "palettes.json")
 
-# 期刊尺寸定义 (单位: 毫米 mm)
+# 期刊与学术顶会尺寸定义 (单位: 毫米 mm)
 JOURNAL_SPECS_MM = {
+    # Nature Portfolio
     "nature-single": {"width": 89.0, "max_height": 247.0},
     "nature-1.5": {"width": 120.0, "max_height": 247.0},
     "nature-double": {"width": 180.0, "max_height": 247.0},
+    # Science (AAAS)
     "science-single": {"width": 55.0, "max_height": 250.0},
     "science-1.5": {"width": 120.0, "max_height": 250.0},
     "science-double": {"width": 178.0, "max_height": 250.0},
+    # Cell Press
     "cell-single": {"width": 85.0, "max_height": 235.0},
     "cell-1.5": {"width": 114.0, "max_height": 235.0},
     "cell-double": {"width": 174.0, "max_height": 235.0},
+    # AI / CS Conferences (NeurIPS, ICLR, ICML, CVPR, IEEE)
+    "neurips-single": {"width": 139.7, "max_height": 209.5},  # 5.5 in
+    "iclr-single": {"width": 139.7, "max_height": 209.5},     # 5.5 in
+    "icml-single": {"width": 82.55, "max_height": 235.0},    # 3.25 in
+    "icml-double": {"width": 171.45, "max_height": 235.0},   # 6.75 in
+    "cvpr-single": {"width": 82.55, "max_height": 228.6},    # 3.25 in
+    "cvpr-double": {"width": 174.6, "max_height": 228.6},    # 6.875 in
+    "tpami-single": {"width": 88.9, "max_height": 240.0},    # 3.5 in
+    "tpami-double": {"width": 181.8, "max_height": 240.0},   # 7.16 in
+    # Clinical & Other
     "pnas-single": {"width": 86.0, "max_height": 225.0},
     "pnas-double": {"width": 178.0, "max_height": 225.0},
     "lancet-single": {"width": 85.0, "max_height": 240.0},
@@ -100,21 +114,40 @@ def get_figsize(journal_key: str = "nature-single", aspect_ratio: float = 0.75) 
 
 def apply_journal_style(
     journal: str = "nature",
-    font_family: str = "Arial",
+    style_family: Optional[str] = None,
+    font_family: Optional[str] = None,
     base_font_size: float = 7.0,
     line_width: float = 0.8
 ):
     """
-    配置全局 Matplotlib rcParams，严格适配 Nature / Science / Cell 标准。
-    - 字体: Arial / Helvetica 无衬线
+    配置全局 Matplotlib rcParams，严格适配 Nature / Science / Cell 及 AI 顶会 (NeurIPS/ICML/CVPR)。
+    - 双轨字族支持:
+      * sans: Arial / Helvetica 无衬线 (Nature / Science / Cell 生物医药首选)
+      * serif: Times New Roman / STIX 衬线 (NeurIPS / ICML / ICLR / CVPR / LaTeX 论文首选)
     - 字体嵌入: Type 42 (TrueType)，禁止 Type 3 栅格化文字
     - 线条: 0.8pt 坐标轴，刻度线外凸
     - 去除上右边框
     """
+    j_key = journal.lower().strip()
+    is_ai_conf = any(prefix in j_key for prefix in ["neurips", "iclr", "icml", "cvpr", "tpami", "ieee"])
+
+    if style_family is None:
+        style_family = "serif" if is_ai_conf else "sans"
+
+    if style_family == "serif":
+        selected_family = "serif"
+        font_list = [font_family or "Times New Roman", "Nimbus Roman", "DejaVu Serif", "Times", "serif"]
+        math_fontset = "stix"
+    else:
+        selected_family = "sans-serif"
+        font_list = [font_family or "Arial", "Helvetica", "DejaVu Sans", "sans-serif"]
+        math_fontset = "dejavusans"
+
     mpl.rcParams.update({
         # 字体引擎与嵌入
-        "font.family": "sans-serif",
-        "font.sans-serif": [font_family, "Helvetica", "DejaVu Sans", "Arial", "sans-serif"],
+        "font.family": selected_family,
+        f"font.{selected_family}": font_list,
+        "mathtext.fontset": math_fontset,
         "pdf.fonttype": 42,
         "ps.fonttype": 42,
         "svg.fonttype": "none",
@@ -209,6 +242,125 @@ def add_significance_bracket(
             fontsize=ax.yaxis.label.get_fontsize() - 0.5, clip_on=False)
 
 
+def direct_label_lines(
+    ax,
+    lines: List,
+    labels: List[str],
+    x_offsets: Optional[List[float]] = None,
+    y_offsets: Optional[List[float]] = None,
+    fontsize: float = 6.5,
+    fontweight: str = "normal"
+):
+    """
+    Tufte 直接标注准则 (Direct Line Labeling):
+    在折线末端直接标注组别名或模型名，彻底替代右上角孤立图例框，降低审稿人视线跳跃与认知负荷。
+    """
+    for i, (line, label) in enumerate(zip(lines, labels)):
+        xdata = line.get_xdata()
+        ydata = line.get_ydata()
+        if len(xdata) == 0 or len(ydata) == 0:
+            continue
+        last_x = xdata[-1]
+        last_y = ydata[-1]
+        c = line.get_color()
+
+        dx = x_offsets[i] if (x_offsets and i < len(x_offsets)) else 0.0
+        dy = y_offsets[i] if (y_offsets and i < len(y_offsets)) else 0.0
+
+        # 如果 X 轴是对数坐标，微调乘法偏移
+        if ax.get_xscale() == "log":
+            target_x = last_x * (1.03 + dx)
+        else:
+            xlim = ax.get_xlim()
+            span = xlim[1] - xlim[0]
+            target_x = last_x + span * 0.015 + dx
+
+        target_y = last_y + dy
+        ax.text(
+            target_x,
+            target_y,
+            f" {label}",
+            va="center",
+            ha="left",
+            color=c,
+            fontsize=fontsize,
+            fontweight=fontweight,
+            clip_on=False,
+            zorder=5
+        )
+
+
+def plot_paired_comparison(
+    ax,
+    data_before: Union[List[float], np.ndarray],
+    data_after: Union[List[float], np.ndarray],
+    group_names: Tuple[str, str] = ("Before", "After"),
+    color_before: str = "#4E79A7",
+    color_after: str = "#E15759",
+    line_color: str = "#A0AEC0",
+    line_alpha: float = 0.6,
+    point_size: float = 24.0,
+    show_mean: bool = True
+):
+    """
+    配对实验斜率连线图 (Paired Slopegraph):
+    严禁将配对实验拆解为无关联独立柱状图。本函数使用连线展示每一对样本个体的演变趋势。
+    """
+    import numpy as np
+    b = np.asarray(data_before)
+    a = np.asarray(data_after)
+    n = len(b)
+    if len(a) != n:
+        raise ValueError("data_before and data_after must have equal length for paired comparison.")
+
+    x0 = 0
+    x1 = 1
+
+    # 1. 绘制个体配对细连线
+    for i in range(n):
+        ax.plot([x0, x1], [b[i], a[i]], color=line_color, lw=0.8, alpha=line_alpha, zorder=2)
+
+    # 2. 绘制散点
+    ax.scatter(np.repeat(x0, n), b, color=color_before, edgecolors="#262626", s=point_size, lw=0.6, alpha=0.9, zorder=3)
+    ax.scatter(np.repeat(x1, n), a, color=color_after, edgecolors="#262626", s=point_size, lw=0.6, alpha=0.9, zorder=3)
+
+    # 3. 可选均值横线
+    if show_mean:
+        mean_b = np.mean(b)
+        mean_a = np.mean(a)
+        ax.hlines(mean_b, x0 - 0.15, x0 + 0.15, colors="#262626", linewidths=1.5, zorder=4)
+        ax.hlines(mean_a, x1 - 0.15, x1 + 0.15, colors="#262626", linewidths=1.5, zorder=4)
+
+    ax.set_xticks([x0, x1])
+    ax.set_xticklabels(group_names)
+    ax.set_xlim(-0.35, 1.35)
+
+
+def align_axis_labels(fig):
+    """
+    强制对齐图表中所有子图的 X 轴和 Y 轴标签 (Pixel-perfect Spine Alignment)。
+    消除由于刻度字符长短不一导致的子图内框物理错位。
+    """
+    try:
+        fig.align_ylabels()
+        fig.align_xlabels()
+    except Exception:
+        pass
+
+
+def format_scientific_log_axis(ax, axis: str = "x", base: int = 10):
+    """
+    标准化对数坐标轴刻度:
+    1. 开启次级刻度线 (Minor Ticks)
+    2. 将指数格式化为 LaTeX 数学公式 $10^{k}$，拒绝出现裸字符串 '1e+03'
+    """
+    import matplotlib.ticker as ticker
+    target_axis = ax.xaxis if axis == "x" else ax.yaxis
+    target_axis.set_minor_locator(ticker.LogLocator(base=base, subs='auto'))
+    target_axis.set_minor_formatter(ticker.NullFormatter())
+    target_axis.set_major_formatter(ticker.LogFormatterMathtext(base=base))
+
+
 def save_figure(fig, filepath: str, dpi: int = 600, transparent: bool = False):
     """
     保存高分辨率图表。支持 PDF (首选矢量), SVG, EPS, PNG, TIFF。
@@ -235,3 +387,175 @@ def save_figure(fig, filepath: str, dpi: int = 600, transparent: bool = False):
     else:
         fig.savefig(filepath, **save_kwargs)
     print(f"[OK] Figure successfully saved: {filepath} (Format: {ext.upper() or 'PNG'}, DPI: {dpi})")
+
+
+def get_semantic_palette(
+    groups: List[str],
+    proposed_names: Optional[List[str]] = None,
+    baseline_names: Optional[List[str]] = None,
+    palette_name: str = "nature_main_5"
+) -> Dict[str, str]:
+    """
+    语义色彩角色映射器 (Semantic Role Palette Mapper):
+    解决因数据框列序变化导致的色彩混乱问题。确保:
+    - 对照组 / 基线 (Control / Baseline / WT): 赋予统一中性灰 (#8C8C8C / #6C757D)
+    - 核心突破方法 (Proposed / SOTA / Ours): 赋予唯一视觉锚点强调色 (珊瑚红 #E15759 或纯净学术蓝 #4E79A7)
+    - 次要/消融实验组: 赋予有序分类色板中的低饱和辅助色
+    """
+    base_keywords = {"control", "vehicle", "baseline", "wt", "standard", "vanilla", "base", "ctrl"}
+    prop_keywords = {"ours", "proposed", "combo", "sota", "model-x", "frontier", "lead", "synergy"}
+
+    palette_colors = get_palette(palette_name)
+    color_pool = [c for c in palette_colors if c not in ["#E15759", "#8C8C8C", "#6C757D"]]
+    
+    mapping = {}
+    remaining = []
+    
+    prop_set = set([n.lower() for n in proposed_names]) if proposed_names else set()
+    base_set = set([n.lower() for n in baseline_names]) if baseline_names else set()
+
+    for g in groups:
+        g_clean = str(g).strip()
+        g_lower = g_clean.lower()
+        if g_lower in prop_set or any(k in g_lower for k in prop_keywords):
+            mapping[g_clean] = "#E15759"  # 核心强调珊瑚红
+        elif g_lower in base_set or any(k in g_lower for k in base_keywords):
+            mapping[g_clean] = "#8C8C8C"  # 中性低饱和灰
+        else:
+            remaining.append(g_clean)
+
+    # 为其余组分配分类色
+    for i, g in enumerate(remaining):
+        mapping[g] = color_pool[i % len(color_pool)] if color_pool else palette_colors[i % len(palette_colors)]
+
+    return mapping
+
+
+def auto_repel_labels(
+    ax,
+    x_coords: List[float],
+    y_coords: List[float],
+    labels: List[str],
+    fontsize: float = 6.0,
+    color: str = "#262626",
+    arrow_color: str = "#8C8C8C",
+    box_color: Optional[str] = None
+):
+    """
+    密集数据标签自动避让防遮挡引擎 (Dense Label De-confliction Engine):
+    - 优先尝试 adjustText (若已安装)
+    - 若未安装，自动执行纯 Python 迭代弹簧斥力场算法 (Force-directed Repulsion)
+    - 当标签移动距离超过阈值时，自动附带极细指引连线 (Leader Line)
+    """
+    import math
+    import numpy as np
+    try:
+        import adjustText
+        texts = []
+        for x, y, lab in zip(x_coords, y_coords, labels):
+            t = ax.text(x, y, lab, fontsize=fontsize, color=color, zorder=5)
+            texts.append(t)
+        adjustText.adjust_text(texts, ax=ax, arrowprops=dict(arrowstyle="-", color=arrow_color, lw=0.5))
+        return texts
+    except (ImportError, Exception):
+        pass
+
+    # 原生弹簧斥力场算法
+    n = len(x_coords)
+    if n == 0:
+        return []
+
+    xlim = ax.get_xlim()
+    ylim = ax.get_ylim()
+    x_span = max(1e-6, xlim[1] - xlim[0])
+    y_span = max(1e-6, ylim[1] - ylim[0])
+
+    cur_x = np.array(x_coords, dtype=float)
+    cur_y = np.array(y_coords, dtype=float)
+    orig_x = np.copy(cur_x)
+    orig_y = np.copy(cur_y)
+
+    norm_x = (cur_x - xlim[0]) / x_span
+    norm_y = (cur_y - ylim[0]) / y_span
+
+    # 估计标签在归一化坐标系中的大致尺寸
+    w_norm = 0.08
+    h_norm = 0.04
+
+    # 迭代斥力优化
+    for _ in range(40):
+        moved = False
+        for i in range(n):
+            for j in range(i + 1, n):
+                dx = norm_x[i] - norm_x[j]
+                dy = norm_y[i] - norm_y[j]
+                dist_x = abs(dx)
+                dist_y = abs(dy)
+
+                if dist_x < w_norm and dist_y < h_norm:
+                    moved = True
+                    repel_x = (w_norm - dist_x) * (1.0 if dx >= 0 else -1.0) * 0.4
+                    repel_y = (h_norm - dist_y) * (1.0 if dy >= 0 else -1.0) * 0.4
+                    if dist_x == 0 and dist_y == 0:
+                        repel_x = 0.02
+                        repel_y = 0.02
+
+                    norm_x[i] += repel_x
+                    norm_x[j] -= repel_x
+                    norm_y[i] += repel_y
+                    norm_y[j] -= repel_y
+        if not moved:
+            break
+
+    res_x = norm_x * x_span + xlim[0]
+    res_y = norm_y * y_span + ylim[0]
+
+    text_objs = []
+    for i in range(n):
+        ox, oy = orig_x[i], orig_y[i]
+        rx, ry = res_x[i], res_y[i]
+        dist_norm = math.sqrt(((rx - ox) / x_span) ** 2 + ((ry - oy) / y_span) ** 2)
+
+        bbox_props = dict(boxstyle="round,pad=0.15", facecolor=box_color or "#FFFFFF", edgecolor="none", alpha=0.8) if box_color else None
+
+        if dist_norm > 0.025:
+            # 距离较远，绘制极细指引线
+            ax.plot([ox, rx], [oy, ry], color=arrow_color, lw=0.5, linestyle="-", zorder=4)
+
+        t = ax.text(rx, ry, labels[i], fontsize=fontsize, color=color, ha="center", va="center", bbox=bbox_props, zorder=5)
+        text_objs.append(t)
+
+    return text_objs
+
+
+def generate_latex_snippet(
+    image_path: str,
+    caption: str,
+    label: str = "fig:main",
+    is_double_column: bool = False,
+    position: str = "t"
+) -> str:
+    """
+    生成可直接复制到 Overleaf / LaTeX 的标准 figure 代码环境块 (Copy-Paste Ready)
+    """
+    import re
+    # 转换 Markdown 格式为 LaTeX 格式
+    tex_caption = re.sub(r'\*\*(.*?)\*\*', r'\\textbf{\1}', caption)
+    tex_caption = re.sub(r'\*(.*?)\*', r'\\textit{\1}', tex_caption)
+    tex_caption = tex_caption.replace("_", "\\_").replace("%", "\\%")
+
+    env = "figure*" if is_double_column else "figure"
+    width_macro = "\\textwidth" if is_double_column else "\\linewidth"
+    filename = os.path.basename(image_path)
+
+    snippet = [
+        f"% ==================== Overleaf / LaTeX Snippet ({filename}) ====================",
+        f"\\begin{{{env}}}[{position}]",
+        f"  \\centering",
+        f"  \\includegraphics[width={width_macro}]{{figures/{filename}}}",
+        f"  \\caption{{{tex_caption}}}",
+        f"  \\label{{{label}}}",
+        f"\\end{{{env}}}",
+        f"% ==============================================================================",
+    ]
+    return "\n".join(snippet)

@@ -38,12 +38,34 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
 
     # 支持 PDF 转预览 (若有可用工具) 或直接检查 PNG/TIFF/JPEG
     ext = os.path.splitext(image_path)[1].lower()
+    if ext in [".svg", ".html", ".htm"]:
+        from verify_arch_svg import audit_arch_svg
+
+        svg_report = audit_arch_svg(image_path)
+        return {
+            "status": svg_report["status"],
+            "file": image_path,
+            "format": ext.upper(),
+            "journal_preset": "Track-B-Arch-SVG",
+            "dimensions_px": svg_report.get("viewport", "N/A"),
+            "estimated_dpi": "Vector",
+            "contrast_index": f"{svg_report.get('contrast_checks', 0)} WCAG checks",
+            "issues": svg_report.get("issues", []),
+            "warnings": svg_report.get("warnings", []),
+            "recommendations": [
+                "Adjust card width/positions or token contrast if any WCAG/geometry issues were flagged."
+            ]
+            if (svg_report.get("issues") or svg_report.get("warnings"))
+            else [],
+            "self_healing_code": [],
+        }
+
     if ext not in [".png", ".tif", ".tiff", ".jpg", ".jpeg"]:
         return {
             "status": "PASS",
             "file": image_path,
             "format": ext.upper(),
-            "notes": "Vector format (PDF/SVG/EPS) verified structurally. Font embedding type 42 preserved.",
+            "notes": "Vector format (PDF/EPS) verified structurally. Font embedding type 42 preserved.",
             "issues": [],
             "recommendations": [],
         }
@@ -96,11 +118,25 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
     }
 
     clipped_edges = [k for k, v in border_hits.items() if v > (w_px * 0.05)]
+    self_healing_code = []
+
     if clipped_edges:
         warnings.append(f"检测到边缘溢出或文字贴边风险 (发生于: {', '.join(clipped_edges)})，可能存在标签或刻度截断！")
         recommendations.append("设置 bbox_inches='tight' 并将 pad_inches 适度增大至 0.08。")
         if "bottom" in clipped_edges:
-            recommendations.append("若为 X 轴文字贴边，建议在 plt.subplots_adjust(bottom=0.20) 增加留白，或将刻度倾斜 rotation=30。")
+            recommendations.append("X 轴刻度或标签贴边截断：增加底部边距并旋转刻度。")
+            self_healing_code.append("fig.subplots_adjust(bottom=0.22)")
+            self_healing_code.append("ax.tick_params(axis='x', pad=6, labelrotation=25)")
+        if "left" in clipped_edges:
+            recommendations.append("Y 轴标签或长数值贴边截断：增加左侧边距并对齐 Y 轴。")
+            self_healing_code.append("fig.subplots_adjust(left=0.20)")
+            self_healing_code.append("fig.align_ylabels()")
+        if "right" in clipped_edges:
+            recommendations.append("右侧图例或标签溢出：增加右侧边距。")
+            self_healing_code.append("fig.subplots_adjust(right=0.90)")
+        if "top" in clipped_edges:
+            recommendations.append("顶部子图序号或标题贴边：增加顶部留白。")
+            self_healing_code.append("fig.subplots_adjust(top=0.92)")
 
     # 4. 对比度范围 (Michelson Contrast)
     gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
@@ -110,6 +146,10 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
     if contrast < 0.40:
         warnings.append(f"图像动态对比度偏低 (Michelson Contrast: {contrast:.2f})，浅色线条或灰色文字可能在印刷时发虚。")
         recommendations.append("坐标轴线条与文字颜色推荐使用 #262626 (接近纯黑) 增强黑白区分。")
+        self_healing_code.append("ax.tick_params(colors='#262626')\nfor spine in ax.spines.values(): spine.set_color('#262626')")
+
+    if actual_dpi < 280:
+        self_healing_code.append("save_figure(fig, output_path, dpi=600)")
 
     status = "FAIL" if issues else ("WARN" if warnings else "PASS")
 
@@ -124,6 +164,7 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
         "issues": issues,
         "warnings": warnings,
         "recommendations": recommendations,
+        "self_healing_code": self_healing_code,
     }
 
 
@@ -149,9 +190,17 @@ def format_qc_markdown(report: Dict) -> str:
             lines.append(f"- {w}")
 
     if report.get("recommendations"):
-        lines.append("\n### 🛠️ 自愈修复建议 (Actionable Self-Healing)")
+        lines.append("\n### 🛠️ 自愈修复建议 (Actionable Recommendations)")
         for rec in report["recommendations"]:
-            lines.append(f"- **[ACTION]** {rec}")
+            lines.append(f"- {rec}")
+
+    if report.get("self_healing_code"):
+        lines.append("\n### 🤖 Coding Agent 代码级自愈补丁 (Executable Self-Healing Patches)")
+        lines.append("```python")
+        for code in report["self_healing_code"]:
+            lines.append(f"# 自愈修补: {code}")
+            lines.append(f"{code}")
+        lines.append("```")
 
     return "\n".join(lines)
 

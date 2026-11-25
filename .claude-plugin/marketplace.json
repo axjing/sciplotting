@@ -1,0 +1,14 @@
+{
+  "name": "sciplotting",
+  "description": "Publication-ready scientific figures & AI/Systems HTML+SVG architecture diagrams.",
+  "owner": {
+    "name": "axjing"
+  },
+  "plugins": [
+    {
+      "name": "sciplotting",
+      "source": "./",
+      "description": "Dual-track scientific plotting (Nature/NeurIPS) and engineering architecture diagram skill."
+    }
+  ]
+}

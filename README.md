@@ -1,4 +1,4 @@
-# sciplotting: Publication-Ready Scientific Plotting Agent Skill
+# sciplotting: Publication-Ready Scientific Plotting Agent Skill (v3.0.0)
 
 [English](README.md) | [中文说明](README_zh.md)
 
@@ -8,22 +8,28 @@
 [![Python](https://img.shields.io/badge/Python-3.9+-informational)](https://www.python.org/)
 [![R-ggplot2](https://img.shields.io/badge/R-ggplot2-276DC3)](https://ggplot2.tidyverse.org/)
 
-A full-spectrum scientific plotting toolkit strictly adhering to the [Agent Skills Open Standard](https://agentskills.io/home). Engineered from the ground up for top-tier academic journals (Nature, Science, Cell, PNAS, The Lancet, NEJM), providing standardized palettes, layout specifications, multi-panel figure composition, multi-ecosystem code generation (Python / R / TikZ), and multimodal visual self-healing quality control. Compatible with Claude Code, Anthropic Codex, Cursor, Goose, VS Code, and 70+ AI coding assistants.
+A full-spectrum scientific plotting toolkit strictly adhering to the [Agent Skills Open Standard](https://agentskills.io/home). Engineered from the ground up according to publication standards of top research institutions (Google DeepMind, OpenAI, Anthropic, DeepSeek, Nature Portfolio), supporting Nature, Science, Cell, PNAS, The Lancet, NEJM, and top AI conferences (NeurIPS, ICML, ICLR, CVPR, IEEE TPAMI). Compatible with Claude Code, Anthropic Codex, Cursor, Goose, VS Code, Antigravity, and 70+ AI coding assistants.
 
 ---
 
-## ✨ Key Features
+## ✨ Key Features (v3.0 Publication Standards Upgrade)
 
-- 🎨 **Top-Tier Journal Palettes**: Curated color databases including official Nature low-saturation sets, Okabe-Ito colorblind-safe scales, Science/Cell/NEJM palettes, and Viridis/Plasma perceptual colormaps.
-- 📐 **Rigorous Journal Dimensions**: Millimeter-accurate layouts for single-column (85–89 mm), 1.5-column (120–136 mm), and double-column (174–180 mm) across 10+ major publishers.
+- 📐 **1:1 Physical Sizing & The No-Scaling Principle**: Millimeter/inch-accurate layouts matching Nature (89mm/180mm), NeurIPS (5.5 in), and ICML (3.25 in / 6.75 in). Importing figures in LaTeX via `\includegraphics[width=\linewidth]` yields exact 1:1 golden-ratio font metrics, preventing post-compression font shrinkage.
+- 🖋️ **Dual-Track Typography & TeX Math Integration**: Dual font tracks supporting sans-serif (Arial/Helvetica) for biomedical journals and serif (Times New Roman + STIX math text) for AI conferences, seamlessly fusing figure math ($x, y, \mathcal{L}, \alpha$) with LaTeX paper bodies.
+- 📝 **Figure Self-Containment & Automated 4-Part Captions**: Accompanies every plot with a publication-grade caption draft (Takeaway headline, experimental context, rigorous uncertainty/statistical definitions, and symbol glossary) fulfilling the premier rule that figures must be self-contained.
+- 🎯 **Tufte Direct Line Labeling**: Inline line-end callouts replacing detached legend boxes, dramatically lowering cognitive overhead and saccadic eye travel for reviewers.
+- 📊 **Statistical Honesty & Paired Slopegraphs**: Outlaws bare dynamite plots; enforces paired before-after slopegraphs (`plot_paired_comparison`) for dependent samples; mandates jittered dot plots with mean bars for small samples ($n < 5$).
+- 🤖 **Code-Level Visual Self-Healing QC (`verify_render.py`)**: Pixel-level boundary scanning that outputs **deterministic, copy-pasteable Python code patches** for edge clipping, label collision, and low contrast, closing the autonomous agent repair loop.
+- 🎨 **Top-Tier Journal Palettes**: Curated color databases including official Nature low-saturation sets, Okabe-Ito colorblind-safe scales, Science/Cell/NEJM palettes, and Viridis/Plasma perceptual colormaps with Brettel-Vienot CVD simulation and CIE $\Delta E$ checks.
 - 🧩 **Multi-Panel Master Figure Composer (`compose_figure.py`)**: Declarative grid layout (`GridSpec`) solving the common pain point of misaligned spines and inconsistent font scaling across subpanels (Figure 1a–f).
-- 🩺 **Specialized Clinical & AI Figures**: Native support for Kaplan-Meier survival curves with time-synchronized **Number at Risk** tables, Meta-analysis forest plots with summary diamonds, and AI compute scaling laws with Pareto frontiers.
 - 📊 **Unified Cross-Tool Ecosystem**:
   - **Python**: Zero-extra-dependency Matplotlib engine with TrueType font embedding (`pdf.fonttype = 42`).
   - **R / ggplot2**: Native `theme_nature()`, `scale_color_nature()`, and `save_journal_figure()` for bioinformatics pipelines.
   - **LaTeX / TikZ**: Verified standalone vector templates for linear pipelines, signaling pathways, and microfluidic apparatus.
   - **Mermaid**: Fast, lightweight workflow and CONSORT screening diagrams.
 - 👁️ **Multimodal Visual Self-Healing QC (`verify_render.py`)**: Pixel-level boundary scanning to detect label clipping, edge truncation, blank canvas degradation, and contrast issues.
+- 🏗️ **DeepMind-Clean Systems & AI Architecture Engine (`generate_arch_svg.py`)**: Track B zero-dependency, self-contained **HTML + Inline SVG** engine for daily R&D workflows (model tensor flows, 3D parallel clusters, vLLM/MoE serving, agent loops, RFC Before/After deltas) with one-click `Copy SVG`.
+- 🩺 **Environment Diagnostics (`/sci-doctor` & `doctor.py`)**: One-shot readiness check for Python, R, LaTeX, and publication/engineering fonts.
 - ✅ **Colorblind & Grayscale Auditing (`check_palette.py`)**: Brettel-Vienot LMS cone-space simulations (Deuteranopia, Protanopia, Tritanopia) and CIE relative luminance calculation with $\Delta E$ conflict detection.
 - 📦 **Zero-Configuration One-Click Install**: Installs via the `skills` CLI across all compliant Coding Agents in a single command.
 
@@ -169,6 +175,16 @@ python scripts/python/verify_render.py Fig1_master_composite.png --journal natur
 python scripts/python/check_palette.py --palette nature_main_5 --format markdown
 ```
 
+### 10. Systems & AI Architecture Diagrams (Track B: Self-Contained HTML + SVG)
+Generate editorial, zero-dependency architecture diagrams for RFCs, model designs, and cluster topologies:
+```bash
+# Built-in presets: moe-serving, transformer-block, 3d-parallel, agent-loop, data-flywheel, rfc-delta
+python scripts/python/generate_arch_svg.py --type moe-serving --output arch_moe.html
+
+# Environment readiness check
+python scripts/python/doctor.py
+```
+
 ---
 
 ## 📁 Repository Structure
@@ -178,12 +194,17 @@ sciplotting/
 ├── SKILL.md                    # [Main Entry] Agent instructions, 5-step workflow, metadata
 ├── README.md                   # [English] User documentation, installation, quickstart
 ├── README_zh.md                # [Chinese] Comprehensive user documentation
+├── .claude-plugin/             # Claude Code marketplace & plugin manifests
+├── .codex-plugin/              # OpenAI Codex plugin manifest
+├── commands/                   # Slash commands (/sci-arch, /sci-doctor)
 ├── assets/
 │   └── palettes.json           # Structured color library: categorical/sequential/diverging
 ├── references/
 │   ├── journal_specs.md        # Publisher guidelines: dimensions (mm/in), DPI, font hierarchies
 │   ├── figure_types.md         # Eight figure categories: design best practices & red flags
 │   ├── diagram_specs.md        # 3-layer visual hierarchy, arrow grammar & biological glyphs
+│   ├── architecture_specs.md   # Track B: DeepMind-clean HTML+SVG design tokens & rules
+│   ├── arch_types/             # 6 AI & systems architecture archetypes (MoE, 3D parallel, RFC)
 │   ├── compliance_checklist.md # 9-dimension pre-submission verification checklist
 │   └── palette_guide.md        # Palette decision tree, LMS simulation & luminance formulas
 ├── scripts/
@@ -196,8 +217,11 @@ sciplotting/
 │   │   ├── plot_benchmark.py   # Pareto frontiers, compute scaling laws & radar charts
 │   │   ├── plot_omics.py       # Omics generator (heatmap/volcano/PCA/bubble)
 │   │   ├── draw_diagram.py     # Pure Python vector schematics (pathways/microfluidics)
+│   │   ├── generate_arch_svg.py# Track B: Declarative & preset HTML+SVG architecture engine
+│   │   ├── verify_arch_svg.py  # Track B: SVG geometry, text overflow & WCAG contrast auditor
+│   │   ├── doctor.py           # Read-only environment diagnostics (Track A + Track B)
 │   │   ├── check_palette.py    # Accessibility auditor (CVD simulation & Delta E matrix)
-│   │   └── verify_render.py    # Visual QC auditor (pixel-level edge clipping & self-healing)
+│   │   └── verify_render.py    # Visual QC auditor (pixel clipping + Track B SVG delegation)
 │   ├── r/
 │   │   ├── global_style.R      # R / ggplot2 theme_nature & palette injection engine
 │   │   └── demo_plot.R         # R script example for publication-grade bar & box plots
@@ -209,7 +233,8 @@ sciplotting/
 │   └── mermaid/
 │       └── diagram_templates.md    # Lightweight workflow templates (CONSORT/Bioinformatics)
 ├── tests/
-│   └── test_sciplotting.py     # Automated regression test suite (12 unit tests passing)
+│   ├── test_sciplotting.py     # Track A regression test suite (22 unit tests)
+│   └── test_arch_svg.py        # Track B architecture SVG, QC & doctor test suite
 └── .github/
     └── workflows/
         └── ci.yml              # GitHub Actions CI matrix (Ubuntu / Windows, Python 3.10-3.12)

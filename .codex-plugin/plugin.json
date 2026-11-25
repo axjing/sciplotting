@@ -1,0 +1,13 @@
+{
+  "name": "sciplotting",
+  "version": "3.1.0",
+  "description": "Unified visual system for publication-ready scientific figures and DeepMind-clean HTML+SVG AI/systems architecture diagrams.",
+  "license": "MIT",
+  "skills": [
+    "SKILL.md"
+  ],
+  "commands": [
+    "commands/sci-doctor.md",
+    "commands/sci-arch.md"
+  ]
+}
