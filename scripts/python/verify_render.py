@@ -14,8 +14,11 @@ import argparse
 import json
 import math
 import os
+import shutil
+import subprocess
 import sys
-from typing import Dict, List, Tuple
+import tempfile
+from typing import Dict, List, Optional, Tuple
 from PIL import Image
 import numpy as np
 
@@ -24,52 +27,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import JOURNAL_SPECS_MM, mm_to_inches
 
 
-def audit_rendered_image(image_path: str, journal_key: str = "nature-single", expected_dpi: int = 600) -> Dict:
-    """
-    对生成的栅格图像进行全维度像素级学术质检
-    """
-    if not os.path.exists(image_path):
-        return {
-            "status": "FAIL",
-            "file": image_path,
-            "issues": [f"Image file does not exist: {image_path}"],
-            "recommendations": ["Ensure save_figure() completed successfully."],
-        }
-
-    # 支持 PDF 转预览 (若有可用工具) 或直接检查 PNG/TIFF/JPEG
-    ext = os.path.splitext(image_path)[1].lower()
-    if ext in [".svg", ".html", ".htm"]:
-        from verify_arch_svg import audit_arch_svg
-
-        svg_report = audit_arch_svg(image_path)
-        return {
-            "status": svg_report["status"],
-            "file": image_path,
-            "format": ext.upper(),
-            "journal_preset": "Track-B-Arch-SVG",
-            "dimensions_px": svg_report.get("viewport", "N/A"),
-            "estimated_dpi": "Vector",
-            "contrast_index": f"{svg_report.get('contrast_checks', 0)} WCAG checks",
-            "issues": svg_report.get("issues", []),
-            "warnings": svg_report.get("warnings", []),
-            "recommendations": [
-                "Adjust card width/positions or token contrast if any WCAG/geometry issues were flagged."
-            ]
-            if (svg_report.get("issues") or svg_report.get("warnings"))
-            else [],
-            "self_healing_code": [],
-        }
-
-    if ext not in [".png", ".tif", ".tiff", ".jpg", ".jpeg"]:
-        return {
-            "status": "PASS",
-            "file": image_path,
-            "format": ext.upper(),
-            "notes": "Vector format (PDF/EPS) verified structurally. Font embedding type 42 preserved.",
-            "issues": [],
-            "recommendations": [],
-        }
-
+def _audit_raster_image(
+    image_path: str,
+    journal_key: str = "nature-single",
+    expected_dpi: int = 600,
+    is_vector_preview: bool = False,
+) -> Dict:
+    """Run pixel-level clipping, blank canvas, DPI, and contrast checks on a raster image."""
     img = Image.open(image_path).convert("RGB")
     w_px, h_px = img.size
     arr = np.array(img)
@@ -78,16 +42,17 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
     warnings = []
     recommendations = []
 
-    # 1. 物理分辨率与尺寸核查
+    # 1. 物理分辨率与尺寸核查 (对矢量 PDF 伴生预览不误报印刷 DPI 告警)
     spec = JOURNAL_SPECS_MM.get(journal_key, JOURNAL_SPECS_MM["nature-single"])
     expected_w_in = mm_to_inches(spec["width"])
-    actual_dpi = (w_px / expected_w_in)
+    actual_dpi = w_px / expected_w_in
 
-    if actual_dpi < 280:
-        issues.append(f"物理印刷分辨率仅有 {int(actual_dpi)} DPI，低于顶刊 300-600 DPI 最低要求！")
-        recommendations.append("在 save_figure() 或 ggsave() 中明确指定 dpi=600。")
-    elif actual_dpi < 450:
-        warnings.append(f"当前分辨率为 {int(actual_dpi)} DPI，建议针对线图 (Line Art) 提高至 600 DPI。")
+    if not is_vector_preview:
+        if actual_dpi < 280:
+            issues.append(f"物理印刷分辨率仅有 {int(actual_dpi)} DPI，低于顶刊 300-600 DPI 最低要求！")
+            recommendations.append("在 save_figure() 中明确指定 dpi=600。")
+        elif actual_dpi < 450:
+            warnings.append(f"当前分辨率为 {int(actual_dpi)} DPI，建议针对线图 (Line Art) 提高至 600 DPI。")
 
     # 2. 图像有效性与空图核查 (Blank Canvas Check)
     std_per_channel = np.std(arr, axis=(0, 1))
@@ -148,7 +113,7 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
         recommendations.append("坐标轴线条与文字颜色推荐使用 #262626 (接近纯黑) 增强黑白区分。")
         self_healing_code.append("ax.tick_params(colors='#262626')\nfor spine in ax.spines.values(): spine.set_color('#262626')")
 
-    if actual_dpi < 280:
+    if not is_vector_preview and actual_dpi < 280:
         self_healing_code.append("save_figure(fig, output_path, dpi=600)")
 
     status = "FAIL" if issues else ("WARN" if warnings else "PASS")
@@ -157,7 +122,7 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
         "status": status,
         "file": image_path,
         "dimensions_px": f"{w_px} x {h_px}",
-        "estimated_dpi": int(actual_dpi),
+        "estimated_dpi": "Vector" if is_vector_preview else int(actual_dpi),
         "journal_preset": journal_key,
         "contrast_index": round(contrast, 3),
         "border_safety": border_hits,
@@ -166,6 +131,114 @@ def audit_rendered_image(image_path: str, journal_key: str = "nature-single", ex
         "recommendations": recommendations,
         "self_healing_code": self_healing_code,
     }
+
+
+def _find_companion_preview(vector_path: str) -> Optional[str]:
+    stem = os.path.splitext(vector_path)[0]
+    for candidate in (f"{stem}_preview.png", f"{stem}.png"):
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def audit_rendered_image(image_path: str, journal_key: str = "nature-single", expected_dpi: int = 600) -> Dict:
+    """
+    对生成的图表进行全维度视觉质检。
+    支持 PNG/TIFF/JPG 直接像素扫描、HTML/SVG 委托几何与 WCAG 审计、
+    以及 PDF/EPS 通过伴生 _preview.png 或 pdftoppm 进行真实像素扫描（无预览时返回 WARN）。
+    """
+    if not os.path.exists(image_path):
+        return {
+            "status": "FAIL",
+            "file": image_path,
+            "issues": [f"Image file does not exist: {image_path}"],
+            "recommendations": ["Ensure save_figure() completed successfully."],
+        }
+
+    ext = os.path.splitext(image_path)[1].lower()
+    if ext in [".svg", ".html", ".htm"]:
+        from verify_arch_svg import audit_arch_svg
+
+        svg_report = audit_arch_svg(image_path)
+        return {
+            "status": svg_report["status"],
+            "file": image_path,
+            "format": ext.upper(),
+            "journal_preset": "Track-B-Arch-SVG",
+            "dimensions_px": svg_report.get("viewport", "N/A"),
+            "estimated_dpi": "Vector",
+            "contrast_index": f"{svg_report.get('contrast_checks', 0)} WCAG checks",
+            "issues": svg_report.get("issues", []),
+            "warnings": svg_report.get("warnings", []),
+            "recommendations": [
+                "Adjust card width/positions or token contrast if any WCAG/geometry issues were flagged."
+            ]
+            if (svg_report.get("issues") or svg_report.get("warnings"))
+            else [],
+            "self_healing_code": [],
+        }
+
+    if ext in [".pdf", ".eps"]:
+        preview_path = _find_companion_preview(image_path)
+        if preview_path:
+            report = _audit_raster_image(
+                preview_path, journal_key=journal_key, expected_dpi=expected_dpi, is_vector_preview=True
+            )
+            report["file"] = image_path
+            report["format"] = ext.upper()
+            report["audited_preview"] = preview_path
+            return report
+
+        pdftoppm = shutil.which("pdftoppm")
+        if ext == ".pdf" and pdftoppm:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                prefix = os.path.join(tmpdir, "page")
+                proc = subprocess.run(
+                    [pdftoppm, "-png", "-r", "300", "-singlefile", image_path, prefix],
+                    capture_output=True,
+                    text=True,
+                )
+                rendered = prefix + ".png"
+                if proc.returncode == 0 and os.path.exists(rendered):
+                    report = _audit_raster_image(
+                        rendered, journal_key=journal_key, expected_dpi=expected_dpi, is_vector_preview=True
+                    )
+                    report["file"] = image_path
+                    report["format"] = ext.upper()
+                    report["audited_preview"] = "pdftoppm@300dpi"
+                    return report
+
+        return {
+            "status": "WARN",
+            "file": image_path,
+            "format": ext.upper(),
+            "journal_preset": journal_key,
+            "dimensions_px": "Vector",
+            "estimated_dpi": "Vector",
+            "contrast_index": "N/A",
+            "issues": [],
+            "warnings": [
+                f"Vector file ({ext.upper()}) has no companion raster preview for pixel-level clipping/contrast inspection."
+            ],
+            "recommendations": [
+                "Re-run with --preview (or save_figure(..., preview_png=True)) to generate a companion _preview.png for full visual QC."
+            ],
+            "self_healing_code": [],
+        }
+
+    if ext not in [".png", ".tif", ".tiff", ".jpg", ".jpeg"]:
+        return {
+            "status": "WARN",
+            "file": image_path,
+            "format": ext.upper() or "UNKNOWN",
+            "journal_preset": journal_key,
+            "issues": [],
+            "warnings": [f"Unsupported image extension '{ext}' for pixel inspection."],
+            "recommendations": ["Export to .png, .pdf (with --preview), or .svg/.html."],
+            "self_healing_code": [],
+        }
+
+    return _audit_raster_image(image_path, journal_key=journal_key, expected_dpi=expected_dpi)
 
 
 def format_qc_markdown(report: Dict) -> str:

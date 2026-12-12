@@ -1,7 +1,7 @@
 {
   "name": "sciplotting",
   "version": "3.1.0",
-  "description": "Unified visual system for publication-ready scientific figures and DeepMind-clean HTML+SVG AI/systems architecture diagrams.",
+  "description": "Publication-ready scientific plotting & HTML+SVG architecture engine for AI, AI4Science & Engineering.",
   "license": "MIT",
   "skills": [
     "SKILL.md"

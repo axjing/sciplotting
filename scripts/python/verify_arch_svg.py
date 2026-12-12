@@ -218,7 +218,16 @@ def audit_arch_svg(file_path: str) -> Dict:
                     issues.append(f"Out of bounds: '{card_title}' ({rx:.0f},{ry:.0f},{rw:.0f}x{rh:.0f}) exceeds {vw:.0f}x{vh:.0f}")
 
                 fill_rgb = parse_color(card_rect.attrib.get("fill"), bg=local_bg) or local_bg
-                # Check text overflow & contrast inside card
+                # Detect right-aligned badge x-coordinate for title-vs-badge collision check
+                badge_left_x: Optional[float] = None
+                for sub in elem:
+                    if _strip_ns(sub.tag) == "g":
+                        bx, _ = _parse_translate(sub.attrib.get("transform"))
+                        if bx > 0:
+                            badge_left_x = bx if badge_left_x is None else min(badge_left_x, bx)
+
+                # Check text overflow, title-badge collision & contrast inside card
+                first_text = True
                 for sub in elem:
                     if _strip_ns(sub.tag) == "text":
                         txt = "".join(sub.itertext()).strip()
@@ -232,6 +241,11 @@ def audit_arch_svg(file_path: str) -> Dict:
                             warnings.append(f"Potential text overflow in '{card_title}': '{txt}' (~{est_w:.0f}px) vs card width {rw:.0f}px")
                         elif anchor == "middle" and (est_w > rw - 4):
                             warnings.append(f"Potential centered text overflow in '{card_title}': '{txt}'")
+                        if first_text and badge_left_x is not None and anchor == "start" and (tx_off + est_w > badge_left_x - 6):
+                            warnings.append(
+                                f"Potential title-badge overlap in '{card_title}': title reaches ~{tx_off + est_w:.0f}px vs badge at {badge_left_x:.0f}px"
+                            )
+                        first_text = False
 
                         fg = parse_color(sub.attrib.get("fill"), bg=fill_rgb)
                         if fg:

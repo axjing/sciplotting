@@ -8,7 +8,13 @@ built-in AI/ML system archetypes, and automated bounding-box geometry checks.
 
 import argparse
 import html
+import json
+import math
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -114,6 +120,7 @@ class ArchCanvas:
             "labels": [],
         }
         self._card_boxes: List[BoundingBox] = []
+        self._zone_boxes: List[BoundingBox] = []
         self._nodes_by_id: Dict[str, BoundingBox] = {}
 
     def _status_style(self, status: str) -> Tuple[str, str, str, str, str]:
@@ -168,6 +175,7 @@ class ArchCanvas:
         stroke = t.accent if tone == "focal" else t.border_strong
         label_color = t.accent if tone == "focal" else t.ink_soft
         dash = ' stroke-dasharray="5,4"' if dashed else ""
+        self._zone_boxes.append(BoundingBox(label, x, y, w, h))
         self._layers["zones"].append(
             f'<g class="arch-zone">'
             f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" '
@@ -190,9 +198,18 @@ class ArchCanvas:
         meta_footer: Optional[str] = None,
         status: str = "default",
         node_id: Optional[str] = None,
+        auto_width: bool = False,
     ) -> str:
         """Draw a clean component card, register its bounding box, and return its node ID."""
         t = self.theme
+        if auto_width:
+            title_w = len(title) * 13.0 * 0.58 + 28.0
+            badge_w = (max(44, len(badge) * 7 + 14) + 18.0) if badge else 0.0
+            sub_w = (len(subtitle) * 10.5 * 0.58 + 28.0) if subtitle else 0.0
+            foot_w = (len(meta_footer) * 9.5 * 0.58 + 28.0) if meta_footer else 0.0
+            req_w = max(w, title_w + badge_w, sub_w, foot_w)
+            w = float(math.ceil(req_w / 8.0) * 8)
+
         fill, stroke, sw, title_color, dash = self._status_style(status)
         dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
         box = BoundingBox(title, x, y, w, h)
@@ -427,6 +444,16 @@ class ArchCanvas:
             f'<text x="36" y="{self.height - 18}" font-family="{t.font_mono}" '
             f'font-size="10" fill="{t.ink_soft}">{html.escape(text)}</text>'
         )
+
+    def auto_fit(self, pad_x: float = 40.0, pad_y: float = 44.0) -> None:
+        """Expand canvas viewport (8px grid snapped) so all cards and zones fit with clean margins."""
+        boxes = self._card_boxes + self._zone_boxes
+        if not boxes:
+            return
+        max_x = max(b.x + b.w for b in boxes) + pad_x
+        max_y = max(b.y + b.h for b in boxes) + pad_y
+        self.width = max(self.width, int(math.ceil(max_x / 8.0) * 8))
+        self.height = max(self.height, int(math.ceil(max_y / 8.0) * 8))
 
     def check_geometry(self) -> List[str]:
         """Audit all registered cards for viewport overflow or mutual overlaps."""
@@ -732,6 +759,281 @@ def build_rfc_delta(theme: ArchTheme) -> ArchCanvas:
     return c
 
 
+def _snap8(val: float) -> float:
+    return float(math.ceil(val / 8.0) * 8)
+
+
+def _estimate_card_width(node: Dict, min_w: float = 176.0) -> float:
+    title = str(node.get("title", "Node"))
+    subtitle = node.get("subtitle") or ""
+    badge = node.get("badge") or ""
+    meta_footer = node.get("meta_footer") or ""
+    title_w = len(title) * 13.0 * 0.58 + 28.0
+    badge_w = (max(44, len(badge) * 7 + 14) + 18.0) if badge else 0.0
+    sub_w = (len(subtitle) * 10.5 * 0.58 + 28.0) if subtitle else 0.0
+    foot_w = (len(meta_footer) * 9.5 * 0.58 + 28.0) if meta_footer else 0.0
+    return _snap8(max(min_w, title_w + badge_w, sub_w, foot_w))
+
+
+def build_from_spec(spec: Dict, theme: Optional[ArchTheme] = None) -> ArchCanvas:
+    """
+    Build a DeepMind-clean HTML+SVG diagram from a declarative JSON spec without manual pixel math.
+    Supports `columns`, `rows`, or flat `nodes` + `edges`, snapped onto an 8px layout grid.
+    """
+    t = theme or LIGHT_THEME
+    c = ArchCanvas(width=720, height=360, theme=t)
+    has_header = bool(spec.get("title") or spec.get("subtitle") or spec.get("tag"))
+    if has_header:
+        c.add_header(
+            spec.get("title", "System Architecture"),
+            subtitle=spec.get("subtitle"),
+            tag=spec.get("tag"),
+        )
+
+    top_y = 112.0 if spec.get("tag") else (96.0 if has_header else 40.0)
+    card_h_default = 80.0
+    gap_x = float(spec.get("gap_x", 56.0))
+    gap_y = float(spec.get("gap_y", 32.0))
+
+    columns = spec.get("columns")
+    rows = spec.get("rows")
+    if not columns and not rows:
+        flat_nodes = spec.get("nodes", [])
+        direction = str(spec.get("direction", "LR")).upper()
+        if direction in ("TD", "TB"):
+            rows = [{"nodes": [n]} for n in flat_nodes]
+        else:
+            # Chunk flat nodes into clean rows of at most 4 cards
+            chunk_size = 4
+            rows = [{"nodes": flat_nodes[i : i + chunk_size]} for i in range(0, len(flat_nodes), chunk_size)]
+
+    if columns:
+        cur_x = 40.0
+        for col in columns:
+            nodes = col.get("nodes", [])
+            if not nodes:
+                continue
+            zone_label = col.get("zone")
+            col_w = max(_estimate_card_width(n) for n in nodes)
+            inner_pad_x = 24.0 if zone_label else 0.0
+            inner_pad_top = 40.0 if zone_label else 0.0
+            inner_pad_bot = 24.0 if zone_label else 0.0
+
+            card_heights = [float(n.get("h", card_h_default)) for n in nodes]
+            total_cards_h = sum(card_heights) + gap_y * max(0, len(nodes) - 1)
+            if zone_label:
+                c.add_zone(
+                    cur_x,
+                    top_y,
+                    col_w + inner_pad_x * 2,
+                    inner_pad_top + total_cards_h + inner_pad_bot,
+                    zone_label,
+                    dashed=col.get("dashed", True),
+                    tone=col.get("tone", "neutral"),
+                )
+
+            cur_y = top_y + inner_pad_top
+            for node, ch in zip(nodes, card_heights):
+                c.add_card(
+                    cur_x + inner_pad_x,
+                    cur_y,
+                    col_w,
+                    ch,
+                    title=node["title"],
+                    subtitle=node.get("subtitle"),
+                    badge=node.get("badge"),
+                    meta_footer=node.get("meta_footer"),
+                    status=node.get("status", "default"),
+                    node_id=node.get("id"),
+                )
+                cur_y += ch + gap_y
+            cur_x += col_w + inner_pad_x * 2 + gap_x
+    elif rows:
+        cur_y = top_y
+        for row in rows:
+            nodes = row.get("nodes", [])
+            if not nodes:
+                continue
+            zone_label = row.get("zone")
+            inner_pad_x = 24.0 if zone_label else 0.0
+            inner_pad_top = 40.0 if zone_label else 0.0
+            inner_pad_bot = 24.0 if zone_label else 0.0
+            row_h = max(float(n.get("h", card_h_default)) for n in nodes)
+            widths = [_estimate_card_width(n) for n in nodes]
+            total_w = sum(widths) + gap_x * max(0, len(nodes) - 1)
+
+            if zone_label:
+                c.add_zone(
+                    40.0,
+                    cur_y,
+                    total_w + inner_pad_x * 2,
+                    inner_pad_top + row_h + inner_pad_bot,
+                    zone_label,
+                    dashed=row.get("dashed", True),
+                    tone=row.get("tone", "neutral"),
+                )
+
+            cur_x = 40.0 + inner_pad_x
+            card_y = cur_y + inner_pad_top
+            for node, cw in zip(nodes, widths):
+                c.add_card(
+                    cur_x,
+                    card_y,
+                    cw,
+                    row_h,
+                    title=node["title"],
+                    subtitle=node.get("subtitle"),
+                    badge=node.get("badge"),
+                    meta_footer=node.get("meta_footer"),
+                    status=node.get("status", "default"),
+                    node_id=node.get("id"),
+                )
+                cur_x += cw + gap_x
+            cur_y += inner_pad_top + row_h + inner_pad_bot + gap_y
+
+    for edge in spec.get("edges", []):
+        src = edge.get("from") or edge.get("src")
+        dst = edge.get("to") or edge.get("dst")
+        if src and dst:
+            c.connect(
+                src,
+                dst,
+                label=edge.get("label"),
+                style=edge.get("style", "solid"),
+                is_focal=bool(edge.get("focal", False)),
+            )
+
+    c.auto_fit(pad_x=40.0, pad_y=48.0 if spec.get("footer") else 40.0)
+    if spec.get("footer"):
+        c.add_footer_note(str(spec["footer"]))
+    return c
+
+
+def _clean_mmd_token(tok: str) -> Tuple[str, Optional[str]]:
+    """Parse Mermaid node token like `A[Label]`, `A(Label)`, `A{Label}`, or bare `A`."""
+    tok = tok.strip()
+    m = re.match(r'^([A-Za-z0-9_.-]+)\s*(?:\[\s*"?([^"\]]+)"?\s*\]|\(\s*"?([^")]+)"?\s*\)|\{\s*"?([^"}]+)"?\s*\})$', tok)
+    if m:
+        nid = m.group(1)
+        label = next((g for g in m.groups()[1:] if g is not None), nid)
+        return nid, label.strip()
+    nid = re.sub(r"[^A-Za-z0-9_.-]", "", tok)
+    return nid or tok, None
+
+
+def parse_mermaid_flowchart(mmd_text: str) -> Dict:
+    """
+    Lightweight zero-dependency parser converting Mermaid flowchart (LR/TD) into a Track B spec dict.
+    """
+    direction = "LR"
+    nodes_map: Dict[str, Dict] = {}
+    edges: List[Dict] = []
+    zones: Dict[str, List[str]] = {}
+    active_zone: Optional[str] = None
+
+    def ensure_node(nid: str, label: Optional[str] = None) -> None:
+        if nid not in nodes_map:
+            nodes_map[nid] = {"id": nid, "title": label or nid}
+        elif label and nodes_map[nid]["title"] == nid:
+            nodes_map[nid]["title"] = label
+        if active_zone:
+            zones.setdefault(active_zone, [])
+            if nid not in zones[active_zone]:
+                zones[active_zone].append(nid)
+
+    edge_pat = re.compile(
+        r'^(.+?)\s*(-->|==>|-\.->|--\s*([^->]+?)\s*-->|==\s*([^=>]+?)\s*==>)\s*(?:\|([^|]+)\|\s*)?(.+)$'
+    )
+
+    for raw_line in mmd_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("%%"):
+            continue
+        dir_m = re.match(r'^(?:flowchart|graph)\s+(LR|RL|TD|TB)\b', line, re.IGNORECASE)
+        if dir_m:
+            d = dir_m.group(1).upper()
+            direction = "TD" if d in ("TD", "TB") else "LR"
+            continue
+        sub_m = re.match(r'^subgraph\s+(.+)$', line, re.IGNORECASE)
+        if sub_m:
+            active_zone = sub_m.group(1).strip().strip('"')
+            zones.setdefault(active_zone, [])
+            continue
+        if line.lower() == "end":
+            active_zone = None
+            continue
+
+        em = edge_pat.match(line)
+        if em:
+            left_tok, arrow_tok, inline_lbl, focal_lbl, pipe_lbl, right_tok = em.groups()
+            src_id, src_lbl = _clean_mmd_token(left_tok)
+            dst_id, dst_lbl = _clean_mmd_token(right_tok)
+            ensure_node(src_id, src_lbl)
+            ensure_node(dst_id, dst_lbl)
+            lbl = (pipe_lbl or inline_lbl or focal_lbl or "").strip() or None
+            is_dashed = "-.->" in arrow_tok
+            is_focal = "==" in arrow_tok
+            edges.append(
+                {
+                    "from": src_id,
+                    "to": dst_id,
+                    "label": lbl,
+                    "style": "dashed" if is_dashed else "solid",
+                    "focal": is_focal,
+                }
+            )
+            continue
+
+        nid, lbl = _clean_mmd_token(line.rstrip(";"))
+        if nid:
+            ensure_node(nid, lbl)
+
+    spec: Dict = {"title": "Architecture Flow", "direction": direction, "edges": edges}
+    if zones:
+        grouped_ids = set()
+        cols = []
+        for z_name, nids in zones.items():
+            grouped_ids.update(nids)
+            cols.append({"zone": z_name, "nodes": [nodes_map[nid] for nid in nids if nid in nodes_map]})
+        ungrouped = [n for nid, n in nodes_map.items() if nid not in grouped_ids]
+        if ungrouped:
+            cols.append({"nodes": ungrouped})
+        spec["columns"] = cols
+    else:
+        spec["nodes"] = list(nodes_map.values())
+    return spec
+
+
+def _export_pdf_from_svg(svg_str: str, pdf_path: Path) -> None:
+    """Convert inline SVG to vector PDF using available local tools (cairosvg / rsvg-convert / inkscape)."""
+    try:
+        import cairosvg  # type: ignore
+
+        cairosvg.svg2pdf(bytestring=svg_str.encode("utf-8"), write_to=str(pdf_path))
+        return
+    except ImportError:
+        pass
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_svg = Path(tmpdir) / "diagram.svg"
+        tmp_svg.write_text(svg_str, encoding="utf-8")
+
+        rsvg = shutil.which("rsvg-convert")
+        if rsvg:
+            subprocess.run([rsvg, "-f", "pdf", "-o", str(pdf_path), str(tmp_svg)], check=True)
+            return
+
+        inkscape = shutil.which("inkscape")
+        if inkscape:
+            subprocess.run([inkscape, str(tmp_svg), "--export-type=pdf", f"--export-filename={pdf_path}"], check=True)
+            return
+
+    raise RuntimeError(
+        "PDF export from SVG requires `cairosvg` (`pip install cairosvg`), `rsvg-convert`, or `inkscape`. "
+        "Export to `.html` or `.svg` instead (zero dependencies)."
+    )
+
+
 PRESETS = {
     "moe-serving": build_moe_serving,
     "transformer-block": build_transformer_block,
@@ -753,6 +1055,18 @@ def main() -> int:
         help="Built-in AI/Systems architecture preset.",
     )
     parser.add_argument(
+        "--spec",
+        type=str,
+        default=None,
+        help="Path to declarative JSON architecture spec file.",
+    )
+    parser.add_argument(
+        "--mermaid",
+        type=str,
+        default=None,
+        help="Path to Mermaid flowchart (.mmd) to redraw as DeepMind-clean HTML+SVG.",
+    )
+    parser.add_argument(
         "--theme",
         choices=["light", "dark"],
         default="light",
@@ -761,12 +1075,31 @@ def main() -> int:
     parser.add_argument(
         "--output",
         default="arch_diagram.html",
-        help="Output path (.html for self-contained interactive page, .svg for raw SVG).",
+        help="Output path (.html, .svg, or .pdf with cairosvg/rsvg-convert/inkscape).",
     )
     args = parser.parse_args()
 
     theme = LIGHT_THEME if args.theme == "light" else DARK_THEME
-    canvas = PRESETS[args.type](theme)
+    if args.spec:
+        spec_path = Path(args.spec)
+        if not spec_path.exists():
+            raise FileNotFoundError(f"Spec file not found: {args.spec}")
+        spec_data = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+        canvas = build_from_spec(spec_data, theme=theme)
+        source_label = f"spec={spec_path.name}"
+        page_title = spec_data.get("title", "Architecture Diagram")
+    elif args.mermaid:
+        mmd_path = Path(args.mermaid)
+        if not mmd_path.exists():
+            raise FileNotFoundError(f"Mermaid file not found: {args.mermaid}")
+        spec_data = parse_mermaid_flowchart(mmd_path.read_text(encoding="utf-8-sig"))
+        canvas = build_from_spec(spec_data, theme=theme)
+        source_label = f"mermaid={mmd_path.name}"
+        page_title = spec_data.get("title", "Mermaid Redraw")
+    else:
+        canvas = PRESETS[args.type](theme)
+        source_label = f"preset={args.type}"
+        page_title = f"sciplotting - {args.type}"
 
     issues = canvas.check_geometry()
     if issues:
@@ -775,14 +1108,15 @@ def main() -> int:
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    if out_path.suffix.lower() == ".svg":
+    ext = out_path.suffix.lower()
+    if ext == ".svg":
         out_path.write_text(canvas.to_svg(), encoding="utf-8")
+    elif ext == ".pdf":
+        _export_pdf_from_svg(canvas.to_svg(), out_path)
     else:
-        out_path.write_text(
-            canvas.to_html(title=f"sciplotting - {args.type}"), encoding="utf-8"
-        )
+        out_path.write_text(canvas.to_html(title=page_title), encoding="utf-8")
 
-    print(f"[OK] Generated architecture diagram: {out_path} (preset={args.type}, theme={args.theme})")
+    print(f"[OK] Generated architecture diagram: {out_path} ({source_label}, theme={args.theme})")
     return 0
 
 

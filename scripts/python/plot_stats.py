@@ -1,92 +1,191 @@
 """
-plot_stats.py - 定量统计图生成器 (Quantitative Statistical Figure Generator)
+plot_stats.py - 通用定量统计与评估对比图生成器 (Universal Quantitative & Statistical Plotter)
 
-支持生成柱状图 (带散点叠加)、箱线图、小提琴图、时间折线图与散点回归图。
-内置 Nature / Science / Cell 顶刊版式、误差棒与统计显著性标注。
+领域无关的通用统计原语，适用于任意 AI 与交叉研究场景:
+- bar / box / violin (含 n < 5 小样本自动退化守卫 + 可选真实统计检验 --stats)
+- paired (配对前后斜率连线图)
+- line (分组趋势折线 + 误差带 + Tufte 末端直接标注)
+- scatter (散点回归 + 95% 置信带 + 真实 Pearson R^2 与 P 值)
+- roc (多模型通用判别 ROC/AUC 曲线)
 """
 
 import argparse
 import os
 import sys
+from typing import List, Optional, Tuple
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from scipy import stats as scipy_stats
 
-# 导入同级全局样式引擎
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
     get_figsize,
     get_palette,
     add_significance_bracket,
+    direct_label_lines,
+    generate_latex_snippet,
+    load_tabular_data,
+    plot_paired_comparison,
     save_figure,
 )
 
 
 def generate_synthetic_data(plot_type: str) -> pd.DataFrame:
-    """生成具有真实科研特征的合成演示数据集"""
-    np.random.seed(42)
+    """生成演示用通用定量数据集（仅在 --demo 或未指定 --data 时使用）。"""
+    rng = np.random.default_rng(42)
     if plot_type in ["bar", "box", "violin"]:
-        groups = ["Vehicle", "Drug-A", "Drug-B", "Combo"]
+        groups = ["Baseline", "Variant-A", "Variant-B", "Ours"]
         means = [24.5, 38.2, 33.1, 56.4]
         sds = [3.2, 4.1, 3.8, 5.0]
         n_replicates = 8
         rows = []
         for g, m, s in zip(groups, means, sds):
-            vals = np.random.normal(m, s, n_replicates)
-            for v in vals:
+            for v in rng.normal(m, s, n_replicates):
                 rows.append({"Group": g, "Value": round(float(v), 2)})
         return pd.DataFrame(rows)
 
-    elif plot_type == "line":
-        timepoints = [0, 2, 4, 8, 12, 24]
-        groups = ["Control", "Treatment"]
+    if plot_type == "line":
+        steps = [0, 2, 4, 8, 12, 24]
+        groups = ["Baseline", "Ours"]
         rows = []
         for g in groups:
-            base = 10.0 if g == "Control" else 10.0
-            decay = 0.05 if g == "Control" else 0.45
-            for t in timepoints:
-                for rep in range(5):
-                    # 指数衰减或变化
-                    mean_val = 100.0 * np.exp(-decay * t) if g == "Treatment" else 100.0 - 0.5 * t
-                    val = max(5.0, np.random.normal(mean_val, 4.0))
-                    rows.append({"Time": t, "Value": round(float(val), 2), "Group": g})
+            decay = 0.05 if g == "Baseline" else 0.45
+            for t in steps:
+                for _ in range(5):
+                    mean_val = 100.0 * np.exp(-decay * t) if g == "Ours" else 100.0 - 0.5 * t
+                    val = max(5.0, float(rng.normal(mean_val, 4.0)))
+                    rows.append({"Step": t, "Metric": round(val, 2), "Method": g})
         return pd.DataFrame(rows)
 
-    elif plot_type == "scatter":
+    if plot_type == "scatter":
         n = 45
-        x = np.random.uniform(1.0, 10.0, n)
-        noise = np.random.normal(0, 1.2, n)
-        y = 2.4 * x + 5.5 + noise
-        return pd.DataFrame({"Biomarker_X": np.round(x, 2), "Activity_Y": np.round(y, 2)})
+        x = rng.uniform(1.0, 10.0, n)
+        y = 2.4 * x + 5.5 + rng.normal(0, 1.2, n)
+        return pd.DataFrame({"Feature_X": np.round(x, 2), "Target_Y": np.round(y, 2)})
 
-    elif plot_type == "paired":
+    if plot_type == "paired":
         n_subjects = 12
-        before = np.random.normal(50.0, 8.0, n_subjects)
-        delta = np.random.normal(18.0, 5.0, n_subjects)
-        after = before + delta
-        return pd.DataFrame({
-            "Subject": [f"Subj_{i+1:02d}" for i in range(n_subjects)],
-            "Before": np.round(before, 2),
-            "After": np.round(after, 2),
-        })
+        before = rng.normal(50.0, 8.0, n_subjects)
+        after = before + rng.normal(18.0, 5.0, n_subjects)
+        return pd.DataFrame(
+            {
+                "Subject": [f"Item_{i + 1:02d}" for i in range(n_subjects)],
+                "Before": np.round(before, 2),
+                "After": np.round(after, 2),
+            }
+        )
+
+    if plot_type == "roc":
+        n = 200
+        y_true = np.concatenate([np.zeros(n // 2, dtype=int), np.ones(n // 2, dtype=int)])
+        score_base = np.clip(y_true * 0.35 + rng.normal(0.32, 0.22, n), 0.0, 1.0)
+        score_comp = np.clip(y_true * 0.52 + rng.normal(0.24, 0.18, n), 0.0, 1.0)
+        score_ours = np.clip(y_true * 0.68 + rng.normal(0.16, 0.14, n), 0.0, 1.0)
+        return pd.DataFrame(
+            {
+                "Label": y_true,
+                "Baseline": np.round(score_base, 4),
+                "Competitor": np.round(score_comp, 4),
+                "Ours": np.round(score_ours, 4),
+            }
+        )
 
     return pd.DataFrame()
 
 
-def plot_bar(df: pd.DataFrame, colors: list, ax, value_col: str, group_col: str):
-    """绘制顶刊规范柱状图: 均值柱 + SEM误差棒 + 离散样本散点叠加"""
+def _format_p_stars(p_val: float) -> str:
+    if np.isnan(p_val):
+        return "ns"
+    if p_val < 0.001:
+        return "***"
+    if p_val < 0.01:
+        return "**"
+    if p_val < 0.05:
+        return "*"
+    return "ns"
+
+
+def _add_real_stats_brackets(ax, data_list: List[np.ndarray], test_type: str = "ttest") -> None:
+    """Compute real pairwise tests against group 0 and draw non-overlapping brackets."""
+    if len(data_list) < 2:
+        return
+    base = data_list[0]
+    global_max = max(float(np.max(arr)) for arr in data_list if len(arr) > 0)
+    global_min = min(float(np.min(arr)) for arr in data_list if len(arr) > 0)
+    span = max(1e-6, global_max - global_min)
+    step = span * 0.11
+    hook = span * 0.03
+
+    drawn = 0
+    for idx in range(1, len(data_list)):
+        other = data_list[idx]
+        if len(base) < 2 or len(other) < 2:
+            continue
+        if test_type == "mannwhitney":
+            _, p_val = scipy_stats.mannwhitneyu(base, other, alternative="two-sided")
+        else:
+            _, p_val = scipy_stats.ttest_ind(base, other, equal_var=False)
+        stars = _format_p_stars(float(p_val))
+        y_pos = global_max + span * 0.07 + drawn * step
+        add_significance_bracket(ax, 0, idx, y_pos, hook, text=stars, text_offset=hook * 0.35)
+        drawn += 1
+
+    if drawn > 0:
+        cur_lo, cur_hi = ax.get_ylim()
+        ax.set_ylim(cur_lo, max(cur_hi, global_max + span * 0.12 + drawn * step))
+
+
+def _plot_small_n_dots(ax, groups, data_list: List[np.ndarray], colors: list, xlabel: str, ylabel: str) -> None:
+    """Small-sample (n < 5) compliant dot plot with horizontal mean bars."""
+    rng = np.random.default_rng(42)
+    x_pos = np.arange(len(groups))
+    for i, vals in enumerate(data_list):
+        c = colors[i % len(colors)]
+        jitter = rng.normal(0, 0.04, size=len(vals))
+        ax.scatter(
+            x_pos[i] + jitter,
+            vals,
+            color=c,
+            edgecolors="#262626",
+            linewidths=0.6,
+            s=26,
+            alpha=0.9,
+            zorder=3,
+        )
+        if len(vals) > 0:
+            mean_val = float(np.mean(vals))
+            ax.hlines(mean_val, x_pos[i] - 0.18, x_pos[i] + 0.18, colors="#262626", linewidths=1.5, zorder=4)
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(groups)
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+
+
+def plot_bar(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    value_col: str,
+    group_col: str,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    run_stats: bool = False,
+    test_type: str = "ttest",
+):
+    """绘制顶刊规范柱状图: 均值柱 + SEM 误差棒 + 离散样本散点叠加（不硬编码假显著性）。"""
+    rng = np.random.default_rng(42)
     groups = df[group_col].unique()
     x_pos = np.arange(len(groups))
     width = 0.55
+    data_list = [df[df[group_col] == g][value_col].values for g in groups]
 
-    for i, g in enumerate(groups):
-        sub = df[df[group_col] == g][value_col].values
+    for i, sub in enumerate(data_list):
         mean = np.mean(sub)
         sem = np.std(sub, ddof=1) / np.sqrt(len(sub)) if len(sub) > 1 else 0.0
         c = colors[i % len(colors)]
 
-        # 绘制低饱和充填柱，半透明带深色边框
         ax.bar(
             x_pos[i],
             mean,
@@ -100,233 +199,334 @@ def plot_bar(df: pd.DataFrame, colors: list, ax, value_col: str, group_col: str)
             error_kw={"elinewidth": 0.8, "ecolor": "#262626", "capthick": 0.8},
             zorder=2,
         )
-
-        # 叠加半透明真实散点，带抖动 (Jittered Scatter)
-        jitter = np.random.normal(0, 0.04, size=len(sub))
-        ax.scatter(
-            x_pos[i] + jitter,
-            sub,
-            color=c,
-            edgecolors="#262626",
-            linewidths=0.6,
-            s=22,
-            alpha=0.9,
-            zorder=3,
-        )
+        if len(sub) <= 20:
+            jitter = rng.normal(0, 0.04, size=len(sub))
+            ax.scatter(
+                x_pos[i] + jitter,
+                sub,
+                color=c,
+                edgecolors="#262626",
+                linewidths=0.6,
+                s=22,
+                alpha=0.9,
+                zorder=3,
+            )
 
     ax.set_xticks(x_pos)
     ax.set_xticklabels(groups)
-    ax.set_ylabel("Normalized Response (a.u.)")
-    ax.set_xlabel("Experimental Conditions")
+    ax.set_xlabel(xlabel or group_col)
+    ax.set_ylabel(ylabel or value_col)
 
-    # 自动添加第 1 组与第 4 组的显著性 bracket
-    if len(groups) >= 4:
-        y_max = df[value_col].max() * 1.08
-        h = y_max * 0.03
-        add_significance_bracket(ax, 0, 3, y_max, h, text="***", text_offset=h * 0.4)
-        add_significance_bracket(ax, 1, 3, y_max * 1.12, h, text="**", text_offset=h * 0.4)
+    if run_stats:
+        _add_real_stats_brackets(ax, data_list, test_type=test_type)
 
 
-def plot_box(df: pd.DataFrame, colors: list, ax, value_col: str, group_col: str):
-    """绘制顶刊规范箱线图: 中位数 + IQR + 离群点 + 真实抖动点叠加"""
+def plot_box(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    value_col: str,
+    group_col: str,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    run_stats: bool = False,
+    test_type: str = "ttest",
+):
+    """绘制顶刊规范箱线图: n < 5 自动退化为散点均值图以遵守统计真实性红线。"""
+    rng = np.random.default_rng(42)
     groups = df[group_col].unique()
     data_list = [df[df[group_col] == g][value_col].values for g in groups]
-    x_pos = np.arange(len(groups))
+    min_n = min((len(v) for v in data_list), default=0)
 
-    bp = ax.boxplot(
-        data_list,
-        positions=x_pos,
-        widths=0.45,
-        patch_artist=True,
-        showmeans=False,
-        showfliers=False,
-        medianprops={"color": "#262626", "linewidth": 1.2},
-        whiskerprops={"color": "#262626", "linewidth": 0.8},
-        capprops={"color": "#262626", "linewidth": 0.8},
-        boxprops={"linewidth": 0.8},
-        zorder=2,
-    )
-
-    for i, patch in enumerate(bp["boxes"]):
-        c = colors[i % len(colors)]
-        patch.set_facecolor(c)
-        patch.set_alpha(0.65)
-        patch.set_edgecolor("#262626")
-
-        # 叠加样本散点
-        vals = data_list[i]
-        jitter = np.random.normal(0, 0.05, size=len(vals))
-        ax.scatter(
-            x_pos[i] + jitter,
-            vals,
-            color=c,
-            edgecolors="#262626",
-            linewidths=0.6,
-            s=20,
-            alpha=0.85,
-            zorder=3,
+    if min_n < 5:
+        print(f"[GUARD] Minimum group size n={min_n} < 5; switching box plot to dot plot with mean bars.")
+        _plot_small_n_dots(ax, groups, data_list, colors, xlabel or group_col, ylabel or value_col)
+    else:
+        x_pos = np.arange(len(groups))
+        bp = ax.boxplot(
+            data_list,
+            positions=x_pos,
+            widths=0.45,
+            patch_artist=True,
+            showmeans=False,
+            showfliers=False,
+            medianprops={"color": "#262626", "linewidth": 1.2},
+            whiskerprops={"color": "#262626", "linewidth": 0.8},
+            capprops={"color": "#262626", "linewidth": 0.8},
+            boxprops={"linewidth": 0.8},
+            zorder=2,
         )
 
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels(groups)
-    ax.set_ylabel("Quantification Index")
-    ax.set_xlabel("Groups")
+        for i, patch in enumerate(bp["boxes"]):
+            c = colors[i % len(colors)]
+            patch.set_facecolor(c)
+            patch.set_alpha(0.65)
+            patch.set_edgecolor("#262626")
+
+            vals = data_list[i]
+            if len(vals) <= 30:
+                jitter = rng.normal(0, 0.05, size=len(vals))
+                ax.scatter(
+                    x_pos[i] + jitter,
+                    vals,
+                    color=c,
+                    edgecolors="#262626",
+                    linewidths=0.6,
+                    s=20,
+                    alpha=0.85,
+                    zorder=3,
+                )
+
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(groups)
+        ax.set_xlabel(xlabel or group_col)
+        ax.set_ylabel(ylabel or value_col)
+
+    if run_stats:
+        _add_real_stats_brackets(ax, data_list, test_type=test_type)
 
 
-def plot_violin(df: pd.DataFrame, colors: list, ax, value_col: str, group_col: str):
-    """绘制小提琴图: 核密度概率 + 中位线下划线"""
+def plot_violin(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    value_col: str,
+    group_col: str,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    run_stats: bool = False,
+    test_type: str = "ttest",
+):
+    """绘制小提琴图: n < 5 自动退化为散点均值图以遵守统计真实性红线。"""
     groups = df[group_col].unique()
     data_list = [df[df[group_col] == g][value_col].values for g in groups]
-    x_pos = np.arange(len(groups))
+    min_n = min((len(v) for v in data_list), default=0)
 
-    parts = ax.violinplot(
-        data_list,
-        positions=x_pos,
-        widths=0.6,
-        showmeans=True,
-        showextrema=True,
-        showmedians=False,
-    )
+    if min_n < 5:
+        print(f"[GUARD] Minimum group size n={min_n} < 5; switching violin plot to dot plot with mean bars.")
+        _plot_small_n_dots(ax, groups, data_list, colors, xlabel or group_col, ylabel or value_col)
+    else:
+        x_pos = np.arange(len(groups))
+        parts = ax.violinplot(
+            data_list,
+            positions=x_pos,
+            widths=0.6,
+            showmeans=True,
+            showextrema=True,
+            showmedians=False,
+        )
 
-    for i, pc in enumerate(parts["bodies"]):
-        c = colors[i % len(colors)]
-        pc.set_facecolor(c)
-        pc.set_edgecolor("#262626")
-        pc.set_linewidth(0.8)
-        pc.set_alpha(0.7)
+        for i, pc in enumerate(parts["bodies"]):
+            c = colors[i % len(colors)]
+            pc.set_facecolor(c)
+            pc.set_edgecolor("#262626")
+            pc.set_linewidth(0.8)
+            pc.set_alpha(0.7)
 
-    for k in ["cbars", "cmins", "cmaxes", "cmeans"]:
-        if k in parts:
-            parts[k].set_edgecolor("#262626")
-            parts[k].set_linewidth(0.8)
+        for k in ["cbars", "cmins", "cmaxes", "cmeans"]:
+            if k in parts:
+                parts[k].set_edgecolor("#262626")
+                parts[k].set_linewidth(0.8)
 
-    ax.set_xticks(x_pos)
-    ax.set_xticklabels(groups)
-    ax.set_ylabel("Probability Density Value")
-    ax.set_xlabel("Cohort")
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(groups)
+        ax.set_xlabel(xlabel or group_col)
+        ax.set_ylabel(ylabel or value_col)
+
+    if run_stats:
+        _add_real_stats_brackets(ax, data_list, test_type=test_type)
 
 
-def plot_line(df: pd.DataFrame, colors: list, ax, time_col: str, value_col: str, group_col: str):
-    """绘制时间序列/动力学曲线: 均值轨迹 + 误差阴影带 (s.e.m.)"""
-    groups = df[group_col].unique()
+def plot_line(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    x_col: str,
+    y_col: str,
+    group_col: str,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+    direct_label: bool = True,
+):
+    """绘制分组趋势线: 均值轨迹 + SEM 误差阴影带 + 默认 Tufte 末端直接标注。"""
+    groups = list(df[group_col].unique())
+    line_objs = []
     for i, g in enumerate(groups):
         sub = df[df[group_col] == g]
-        grouped = sub.groupby(time_col)[value_col]
-        means = grouped.mean()
-        sems = grouped.std() / np.sqrt(grouped.count())
-        times = means.index.values
+        grouped = sub.groupby(x_col)[y_col]
+        means = grouped.mean().sort_index()
+        counts = grouped.count().reindex(means.index)
+        stds = grouped.std().reindex(means.index).fillna(0.0)
+        sems = stds / np.sqrt(np.maximum(1, counts.values))
+        xs = means.index.values
         c = colors[i % len(colors)]
 
-        # 绘制主折线
-        ax.plot(times, means.values, marker="o", markersize=4, color=c, lw=1.2, label=g)
-        # 绘制误差带
+        (line,) = ax.plot(xs, means.values, marker="o", markersize=3.5, color=c, lw=1.2, label=str(g))
+        line_objs.append(line)
         ax.fill_between(
-            times,
+            xs,
             means.values - sems.values,
             means.values + sems.values,
             color=c,
-            alpha=0.2,
+            alpha=0.18,
             edgecolor="none",
         )
 
-    ax.set_xlabel("Time Post-treatment (hours)")
-    ax.set_ylabel("Cell Viability (%)")
-    ax.legend(frameon=False, loc="best")
+    ax.set_xlabel(xlabel or x_col)
+    ax.set_ylabel(ylabel or y_col)
+
+    if direct_label and line_objs:
+        x_lo, x_hi = ax.get_xlim()
+        ax.set_xlim(x_lo, x_hi + (x_hi - x_lo) * 0.16)
+        direct_label_lines(ax, line_objs, [str(g) for g in groups])
+    else:
+        ax.legend(frameon=False, loc="best")
 
 
-def plot_scatter(df: pd.DataFrame, colors: list, ax, x_col: str, y_col: str):
-    """绘制散点图 + 线性回归趋势线 + 95% 置信带 + 相关系数 R^2 标注"""
-    x = df[x_col].values
-    y = df[y_col].values
+def plot_scatter(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    x_col: str,
+    y_col: str,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+):
+    """绘制散点图 + 线性回归趋势线 + 95% 置信带 + 真实计算 R^2 与 Pearson P 值。"""
+    x = df[x_col].values.astype(float)
+    y = df[y_col].values.astype(float)
     c = colors[0]
 
-    # 绘制数据点
-    ax.scatter(x, y, color=c, alpha=0.8, edgecolors="#262626", s=25, linewidth=0.6, zorder=3)
+    ax.scatter(x, y, color=c, alpha=0.8, edgecolors="#262626", s=24, linewidth=0.6, zorder=3)
 
-    # 线性回归拟合
-    slope, intercept = np.polyfit(x, y, 1)
-    x_line = np.linspace(x.min(), x.max(), 100)
-    y_line = slope * x_line + intercept
-    ax.plot(x_line, y_line, color="#E15759", lw=1.2, zorder=2)
-
-    # 计算相关系数与 p-value (利用简易 t-stat)
     n = len(x)
-    r = np.corrcoef(x, y)[0, 1]
-    r2 = r ** 2
+    if n >= 3 and np.std(x) > 0 and np.std(y) > 0:
+        slope, intercept = np.polyfit(x, y, 1)
+        x_line = np.linspace(x.min(), x.max(), 100)
+        y_line = slope * x_line + intercept
+        ax.plot(x_line, y_line, color="#E15759", lw=1.2, zorder=2)
 
-    # 95% 置信区间
-    y_pred = slope * x + intercept
-    residuals = y - y_pred
-    s_err = np.sqrt(np.sum(residuals ** 2) / (n - 2))
-    ci = 1.96 * s_err * np.sqrt(1 / n + (x_line - np.mean(x)) ** 2 / np.sum((x - np.mean(x)) ** 2))
-    ax.fill_between(x_line, y_line - ci, y_line + ci, color="#E15759", alpha=0.15, edgecolor="none")
+        r_val, p_val = scipy_stats.pearsonr(x, y)
+        r2 = float(r_val ** 2)
 
-    ax.text(
-        0.05,
-        0.90,
-        f"$R^2 = {r2:.3f}$\n$P < 0.001$",
-        transform=ax.transAxes,
-        fontsize=ax.yaxis.label.get_fontsize(),
-        va="top",
-    )
-    ax.set_xlabel(x_col)
-    ax.set_ylabel(y_col)
+        y_pred = slope * x + intercept
+        residuals = y - y_pred
+        s_err = np.sqrt(np.sum(residuals ** 2) / max(1, n - 2))
+        denom = max(1e-12, np.sum((x - np.mean(x)) ** 2))
+        ci = 1.96 * s_err * np.sqrt(1.0 / n + (x_line - np.mean(x)) ** 2 / denom)
+        ax.fill_between(x_line, y_line - ci, y_line + ci, color="#E15759", alpha=0.15, edgecolor="none")
+
+        p_str = "$P < 0.001$" if p_val < 0.001 else f"$P = {p_val:.3f}$"
+        ax.text(
+            0.05,
+            0.92,
+            f"$R^2 = {r2:.3f}$\n{p_str}",
+            transform=ax.transAxes,
+            fontsize=ax.yaxis.label.get_fontsize(),
+            va="top",
+        )
+
+    ax.set_xlabel(xlabel or x_col)
+    ax.set_ylabel(ylabel or y_col)
+
+
+def _compute_roc_auc(y_true: np.ndarray, y_score: np.ndarray) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Pure-NumPy ROC curve and trapezoidal AUC calculation."""
+    order = np.argsort(-y_score, kind="mergesort")
+    y_sorted = y_true[order]
+    pos = max(1.0, float(np.sum(y_sorted == 1)))
+    neg = max(1.0, float(np.sum(y_sorted == 0)))
+    tps = np.cumsum(y_sorted == 1)
+    fps = np.cumsum(y_sorted == 0)
+    fpr = np.concatenate([[0.0], fps / neg, [1.0]])
+    tpr = np.concatenate([[0.0], tps / pos, [1.0]])
+    auc = float(np.trapezoid(tpr, fpr) if hasattr(np, "trapezoid") else np.trapz(tpr, fpr))
+    return fpr, tpr, auc
+
+
+def plot_roc(
+    df: pd.DataFrame,
+    colors: list,
+    ax,
+    xlabel: Optional[str] = None,
+    ylabel: Optional[str] = None,
+):
+    """通用多模型 ROC/AUC 判别曲线（支持预计算 FPR/TPR/Model 或 Label + 多模型得分列）。"""
+    cols_lower = {c.lower(): c for c in df.columns}
+    if "fpr" in cols_lower and "tpr" in cols_lower:
+        fpr_col = cols_lower["fpr"]
+        tpr_col = cols_lower["tpr"]
+        grp_col = cols_lower.get("model") or cols_lower.get("group")
+        groups = df[grp_col].unique() if grp_col else ["Model"]
+        for i, g in enumerate(groups):
+            sub = df[df[grp_col] == g] if grp_col else df
+            fpr = sub[fpr_col].values.astype(float)
+            tpr = sub[tpr_col].values.astype(float)
+            order = np.argsort(fpr)
+            auc = float(np.trapezoid(tpr[order], fpr[order]) if hasattr(np, "trapezoid") else np.trapz(tpr[order], fpr[order]))
+            c = colors[i % len(colors)]
+            ax.plot(fpr[order], tpr[order], color=c, lw=1.3, label=f"{g} (AUC = {auc:.3f})")
+    else:
+        label_col = df.columns[0]
+        y_true = df[label_col].values.astype(int)
+        model_cols = list(df.columns[1:])
+        for i, m_col in enumerate(model_cols):
+            fpr, tpr, auc = _compute_roc_auc(y_true, df[m_col].values.astype(float))
+            c = colors[i % len(colors)]
+            ax.plot(fpr, tpr, color=c, lw=1.3, label=f"{m_col} (AUC = {auc:.3f})")
+
+    ax.plot([0, 1], [0, 1], linestyle="--", color="#8C8C8C", lw=0.8, label="Random (AUC = 0.500)")
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, 1.02)
+    ax.set_xlabel(xlabel or "False Positive Rate")
+    ax.set_ylabel(ylabel or "True Positive Rate")
+    ax.legend(frameon=False, loc="lower right", fontsize=5.8)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="顶刊定量统计图生成器 (plot_stats.py)")
+    parser = argparse.ArgumentParser(description="通用定量统计与评估图生成器 (plot_stats.py)")
     parser.add_argument(
         "--type",
-        choices=["bar", "box", "violin", "line", "scatter", "paired"],
+        choices=["bar", "box", "violin", "line", "scatter", "paired", "roc"],
         default="bar",
-        help="统计图类型: bar (柱状图), box (箱线图), violin (小提琴图), line (时间线), scatter (散点回归), paired (前后配对连线图)",
+        help="统计图类型: bar, box, violin, line, scatter, paired, roc",
     )
-    parser.add_argument("--data", type=str, default=None, help="输入数据 CSV 路径 (缺省时自动生成演示数据)")
-    parser.add_argument("--journal", type=str, default="nature-single", help="目标期刊预设 (如 nature-single, cell-single)")
+    parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl)")
+    parser.add_argument("--journal", type=str, default="nature-single", help="目标期刊/顶会预设")
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称 (取自 assets/palettes.json)")
-    parser.add_argument("--output", type=str, default="Fig_stats.pdf", help="输出图片路径 (支持 .pdf, .svg, .png, .tiff)")
+    parser.add_argument("--output", type=str, default="Fig_stats.pdf", help="输出图片路径")
+    parser.add_argument("--xlabel", type=str, default=None, help="自定义 X 轴标签")
+    parser.add_argument("--ylabel", type=str, default=None, help="自定义 Y 轴标签")
+    parser.add_argument("--title", type=str, default=None, help="可选图标题")
+    parser.add_argument("--stats", action="store_true", help="计算真实两两假设检验并绘制显著性括号")
+    parser.add_argument("--test", choices=["ttest", "mannwhitney"], default="ttest", help="假设检验方法")
+    parser.add_argument("--no-direct-label", action="store_true", help="折线图关闭末端直接标注，改用图例")
+    parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
+    parser.add_argument("--latex", action="store_true", help="同步输出 Overleaf / LaTeX figure 代码块")
     parser.add_argument("--demo", action="store_true", help="强制运行演示模式")
     args = parser.parse_args()
 
-    # 应用顶刊全局样式
-    apply_journal_style(journal=args.journal.split("-")[0])
+    apply_journal_style(journal=args.journal)
     figsize = get_figsize(args.journal, aspect_ratio=0.85)
     colors = get_palette(args.palette)
 
-    # 准备数据
-    if args.data and not args.demo and os.path.exists(args.data):
-        df = pd.read_csv(args.data)
-        print(f"[INFO] Loaded input data from: {args.data} ({len(df)} rows)")
-    else:
-        df = generate_synthetic_data(args.type)
-        print(f"[INFO] Using synthetic scientific demo data for type: '{args.type}'")
-
-    # 创建画布
+    df = load_tabular_data(args.data, lambda: generate_synthetic_data(args.type), demo=args.demo)
     fig, ax = plt.subplots(figsize=figsize)
 
+    cols = list(df.columns)
     if args.type == "bar":
-        cols = list(df.columns)
-        g_col = cols[0]
-        v_col = cols[1]
-        plot_bar(df, colors, ax, v_col, g_col)
+        plot_bar(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
     elif args.type == "box":
-        cols = list(df.columns)
-        plot_box(df, colors, ax, cols[1], cols[0])
+        plot_box(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
     elif args.type == "violin":
-        cols = list(df.columns)
-        plot_violin(df, colors, ax, cols[1], cols[0])
+        plot_violin(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
     elif args.type == "line":
-        cols = list(df.columns)
-        # 假定格式为 Time, Value, Group
-        t_col, v_col, g_col = (cols[0], cols[1], cols[2]) if len(cols) >= 3 else ("Time", "Value", "Group")
-        plot_line(df, colors, ax, t_col, v_col, g_col)
+        t_col, v_col, g_col = (cols[0], cols[1], cols[2]) if len(cols) >= 3 else ("Step", "Metric", "Method")
+        plot_line(df, colors, ax, t_col, v_col, g_col, xlabel=args.xlabel, ylabel=args.ylabel, direct_label=not args.no_direct_label)
     elif args.type == "scatter":
-        cols = list(df.columns)
-        plot_scatter(df, colors, ax, cols[0], cols[1])
+        plot_scatter(df, colors, ax, cols[0], cols[1], xlabel=args.xlabel, ylabel=args.ylabel)
     elif args.type == "paired":
-        from global_style import plot_paired_comparison
-        cols = list(df.columns)
-        b_col, a_col = (cols[1], cols[2]) if len(cols) >= 3 else ("Before", "After")
+        b_col, a_col = (cols[1], cols[2]) if len(cols) >= 3 else (cols[0], cols[1])
         plot_paired_comparison(
             ax,
             df[b_col].values,
@@ -335,11 +535,22 @@ def main():
             color_before=colors[0],
             color_after=colors[2] if len(colors) > 2 else "#E15759",
         )
-        ax.set_ylabel("Normalized Measure (a.u.)")
+        if args.xlabel:
+            ax.set_xlabel(args.xlabel)
+        ax.set_ylabel(args.ylabel or "Measured Value")
+    elif args.type == "roc":
+        plot_roc(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel)
 
-    # 导出与保存
-    save_figure(fig, args.output)
+    if args.title:
+        ax.set_title(args.title)
+
+    save_figure(fig, args.output, preview_png=args.preview)
     plt.close(fig)
+
+    if args.latex:
+        is_double = "double" in args.journal.lower() or "1.5" in args.journal.lower()
+        caption = f"**{args.title or f'Quantitative comparison ({args.type})'}.** Summary across {len(df)} observations."
+        print("\n" + generate_latex_snippet(args.output, caption, label=f"fig:{args.type}", is_double_column=is_double))
 
 
 if __name__ == "__main__":

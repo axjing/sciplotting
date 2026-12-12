@@ -2,7 +2,7 @@
 sciplotting - Read-only environment diagnostics (Track A + Track B readiness).
 
 Checks Python scientific dependencies, Track B HTML+SVG architecture engine,
-optional R / LaTeX toolchains, and publication/engineering font availability.
+optional PDF rasterization / vector conversion / LaTeX toolchains, and fonts.
 """
 
 import argparse
@@ -49,7 +49,7 @@ def run_diagnostics() -> Dict[str, Any]:
     arch_engine = repo_root / "scripts" / "python" / "generate_arch_svg.py"
 
     core_pkgs = [_check_python_pkg(p) for p in ["matplotlib", "numpy", "pandas", "scipy", "PIL"]]
-    optional_bins = [_check_binary(b) for b in ["Rscript", "pdflatex", "xelatex"]]
+    optional_bins = [_check_binary(b) for b in ["pdftoppm", "rsvg-convert", "pdflatex", "xelatex"]]
     fonts = _check_fonts()
 
     track_a_ready = all(p["status"] == "ok" for p in core_pkgs)

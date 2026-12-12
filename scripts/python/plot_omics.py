@@ -23,8 +23,10 @@ from scipy.stats import chi2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
+    generate_latex_snippet,
     get_figsize,
     get_palette,
+    load_tabular_data,
     save_figure,
 )
 
@@ -278,14 +280,16 @@ def main():
         default="volcano",
         help="组学图类型: heatmap (聚类热图), volcano (火山图), pca (主成分分析), bubble (富集气泡图)",
     )
-    parser.add_argument("--data", type=str, default=None, help="输入数据 CSV 路径 (缺省时自动生成演示数据)")
+    parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl)")
     parser.add_argument("--journal", type=str, default="nature-single", help="目标期刊预设")
     parser.add_argument("--palette", type=str, default="RdBu", help="色板名称 (如 RdBu, PRGn, viridis, plasma)")
     parser.add_argument("--output", type=str, default="Fig_omics.pdf", help="输出图片路径")
+    parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
+    parser.add_argument("--latex", action="store_true", help="同步输出 Overleaf / LaTeX figure 代码块")
     parser.add_argument("--demo", action="store_true", help="强制运行演示模式")
     args = parser.parse_args()
 
-    apply_journal_style(journal=args.journal.split("-")[0])
+    apply_journal_style(journal=args.journal)
     # 热图和气泡图略宽
     aspect = 0.9 if args.type in ["heatmap", "bubble"] else 0.8
     figsize = get_figsize(args.journal, aspect_ratio=aspect)
@@ -297,12 +301,7 @@ def main():
         colors = get_palette("RdBu")
 
     # 数据准备
-    if args.data and not args.demo and os.path.exists(args.data):
-        df = pd.read_csv(args.data)
-        print(f"[INFO] Loaded omics data from: {args.data}")
-    else:
-        df = generate_synthetic_omics_data(args.type)
-        print(f"[INFO] Using synthetic scientific demo data for omics type: '{args.type}'")
+    df = load_tabular_data(args.data, lambda: generate_synthetic_omics_data(args.type), demo=args.demo)
 
     fig, ax = plt.subplots(figsize=figsize)
 
@@ -319,8 +318,13 @@ def main():
     elif args.type == "bubble":
         plot_enrichment_bubble(df, ax, fig)
 
-    save_figure(fig, args.output)
+    save_figure(fig, args.output, preview_png=args.preview)
     plt.close(fig)
+
+    if args.latex:
+        is_double = "double" in args.journal.lower() or "1.5" in args.journal.lower()
+        caption = f"**High-throughput omics visualization ({args.type}).** Analysis across {len(df)} entries."
+        print("\n" + generate_latex_snippet(args.output, caption, label=f"fig:omics_{args.type}", is_double_column=is_double))
 
 
 if __name__ == "__main__":

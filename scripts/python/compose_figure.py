@@ -162,10 +162,10 @@ class FigureComposer:
 
         return ax
 
-    def save(self, filepath: str, dpi: int = 600):
+    def save(self, filepath: str, dpi: int = 600, preview_png: bool = False):
         """导出出版级多子图拼版文件"""
         align_axis_labels(self.fig)
-        save_figure(self.fig, filepath, dpi=dpi)
+        save_figure(self.fig, filepath, dpi=dpi, preview_png=preview_png)
         plt.close(self.fig)
 
     def generate_caption_draft(
@@ -236,15 +236,15 @@ def _demo_bar_panel(ax):
 
 
 def _demo_line_panel(ax):
-    import numpy as np
     times = [0, 4, 8, 12, 24, 48]
     ctrl = [100.0, 98.2, 95.1, 93.4, 91.0, 89.2]
     treat = [100.0, 84.5, 62.1, 41.3, 22.8, 11.4]
-    ax.plot(times, ctrl, marker="o", markersize=3.5, color="#4E79A7", lw=1.2, label="Vehicle")
-    ax.plot(times, treat, marker="s", markersize=3.5, color="#E15759", lw=1.2, label="Drug-Combination")
-    ax.set_xlabel("Time (hours)")
-    ax.set_ylabel("Cell Viability (%)")
-    ax.legend(frameon=False, loc="lower left", fontsize=6.0)
+    (l1,) = ax.plot(times, ctrl, marker="o", markersize=3.5, color="#8C8C8C", lw=1.2)
+    (l2,) = ax.plot(times, treat, marker="s", markersize=3.5, color="#E15759", lw=1.2)
+    ax.set_xlim(-2, 58)
+    direct_label_lines(ax, [l1, l2], ["Baseline", "Ours"])
+    ax.set_xlabel("Step (k)")
+    ax.set_ylabel("Error Rate (%)")
 
 
 def _demo_volcano_panel(ax):
@@ -288,7 +288,7 @@ def _demo_schematic_panel(ax):
     ax.set_ylim(0, 1)
 
 
-def build_demo_figure(journal: str = "nature-double", output_path: str = "Fig1_composite.pdf"):
+def build_demo_figure(journal: str = "nature-double", output_path: str = "Fig1_composite.pdf", preview_png: bool = False):
     """构建四子图标准化主图 (Figure 1a-d) 示例"""
     composer = FigureComposer(journal=journal, nrows=2, ncols=2, aspect_ratio=0.72, wspace=0.32, hspace=0.35)
 
@@ -304,7 +304,7 @@ def build_demo_figure(journal: str = "nature-double", output_path: str = "Fig1_c
     # Panel d: 差异火山图
     composer.add_subplot(1, 1, plot_func=_demo_volcano_panel)
 
-    composer.save(output_path)
+    composer.save(output_path, preview_png=preview_png)
     print(f"[OK] Master composite figure successfully built: {output_path}")
 
 
@@ -368,7 +368,7 @@ def _hero_pareto_panel(ax):
     ax.set_ylim(45, 90)
 
 
-def build_hero_figure(journal: str = "nature-double", output_path: str = "Fig1_hero.pdf") -> Dict:
+def build_hero_figure(journal: str = "nature-double", output_path: str = "Fig1_hero.pdf", preview_png: bool = False) -> Dict:
     """
     构建顶级学术论文 Figure 1 'Hero/Teaser' 门面复合大图:
     - a (左侧 55% 宽): 核心算法架构或机制流程图 (纯 Python 矢量生成)
@@ -385,7 +385,7 @@ def build_hero_figure(journal: str = "nature-double", output_path: str = "Fig1_h
 
     composer.add_subplot(0, 0, plot_func=_hero_schematic_panel)
     composer.add_subplot(0, 1, plot_func=_hero_pareto_panel)
-    composer.save(output_path)
+    composer.save(output_path, preview_png=preview_png)
 
     headline = "Proposed architecture achieves Pareto optimality in latency-accuracy efficiency."
     context = "System pipeline overview (a) and empirical Pareto frontier comparison across 7 model configurations on standardized evaluation benchmark (b)."
@@ -411,14 +411,15 @@ def main():
     parser.add_argument("--journal", type=str, default="nature-double", help="目标期刊预设 (如 nature-double, science-double, cell-double)")
     parser.add_argument("--output", type=str, default="Fig1_composite.pdf", help="导出文件路径 (支持 .pdf, .svg, .png, .tiff)")
     parser.add_argument("--hero", action="store_true", help="构建 Figure 1 Hero 门面复合大图 (左机制流 + 右帕累托)")
+    parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
     parser.add_argument("--demo", action="store_true", default=True, help="运行完整四子图拼版演示")
     args = parser.parse_args()
 
     if args.hero:
-        res = build_hero_figure(journal=args.journal, output_path=args.output)
+        res = build_hero_figure(journal=args.journal, output_path=args.output, preview_png=args.preview)
         print("\n" + res["latex_snippet"])
     else:
-        build_demo_figure(journal=args.journal, output_path=args.output)
+        build_demo_figure(journal=args.journal, output_path=args.output, preview_png=args.preview)
 
 
 if __name__ == "__main__":

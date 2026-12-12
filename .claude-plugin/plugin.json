@@ -1,7 +1,7 @@
 {
   "name": "sciplotting",
   "version": "3.1.0",
-  "description": "Unified visual system for publication-ready scientific figures (Nature/Science/Cell/NeurIPS/ICML) and DeepMind-clean HTML+SVG AI/systems architecture diagrams.",
+  "description": "Publication-ready scientific plotting & HTML+SVG architecture engine for AI, AI4Science & Engineering (NeurIPS, ICML, ICLR, Nature, Science, Cell).",
   "author": {
     "name": "axjing",
     "email": "axjing@users.noreply.github.com"

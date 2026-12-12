@@ -12,7 +12,7 @@ While Track A (`journal_specs.md`) governs 1:1 millimeter-exact scientific plott
 2. **Target Visual Density: 4/10**: Leave generous whitespace (`padding >= 24px`, `gap >= 28px`). Never crowd more than 9–12 top-level nodes into a single viewport. If a system exceeds 12 nodes, split it into a high-level overview + zoomed subsystem diagrams.
 3. **1-Accent Rule (Strict Focal Discipline)**:
    - Default nodes use neutral paper (`#FFFFFF` / `#F9FAFB`) and hairline borders (`#E5E7EB`, 1px).
-   - Reserve the primary accent (`#1A73E8` DeepMind Blue, or `#EA4335` Alert/Bottleneck Red) strictly for **1–2 focal elements** (e.g., the novel component in an RFC, the routing bottleneck, or the primary tensor path).
+   - Reserve the primary accent (`#174EA6` DeepMind Blue, or `#B3261E` Alert/Bottleneck Red) strictly for **1–2 focal elements** (e.g., the novel component in an RFC, the routing bottleneck, or the primary tensor path).
    - No drop shadows on individual nodes, no neon gradients, no rounded-pill "AI slop".
 4. **Precision Engineering Metadata**:
    - Use monospace micro-typography (`JetBrains Mono` / `SFMono-Regular` / `Consolas`, `9–10px`) for tensor shapes (`[B, S, H, D]`), communication primitives (`AllReduce`, `AllToAll`), protocols (`gRPC`, `RDMA`), and latency/memory budgets (`< 15 ms`, `80 GB HBM3`).

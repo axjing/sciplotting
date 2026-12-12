@@ -5,12 +5,13 @@ global_style.py - 顶刊风格全局配置模块 (Global Publication Style Engin
 尺寸计算、色板加载与矢量图导出工具。
 """
 
+from contextlib import contextmanager
 import json
 import os
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 # 路径常量
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -201,8 +202,73 @@ def apply_journal_style(
         "savefig.edgecolor": "#FFFFFF",
         "savefig.dpi": 600,
         "savefig.bbox": "tight",
-        "savefig.pad_inches": 0.05,
+        "savefig.pad_inches": 0.11,
     })
+
+
+@contextmanager
+def journal_style(
+    journal: str = "neurips-single",
+    style_family: Optional[str] = None,
+    font_family: Optional[str] = None,
+    base_font_size: float = 7.0,
+    line_width: float = 0.8,
+):
+    """Context manager applying journal rcParams without permanently mutating global state."""
+    with mpl.rc_context():
+        apply_journal_style(
+            journal=journal,
+            style_family=style_family,
+            font_family=font_family,
+            base_font_size=base_font_size,
+            line_width=line_width,
+        )
+        yield
+
+
+def setup_figure(
+    journal: str = "neurips-single",
+    aspect_ratio: float = 0.75,
+    style_family: Optional[str] = None,
+    base_font_size: float = 7.0,
+):
+    """One-line helper: apply journal style and return a 1:1 physically sized (fig, ax)."""
+    apply_journal_style(journal=journal, style_family=style_family, base_font_size=base_font_size)
+    return plt.subplots(figsize=get_figsize(journal, aspect_ratio=aspect_ratio))
+
+
+def load_tabular_data(
+    data_path: Optional[str],
+    demo_builder: Callable[[], "pd.DataFrame"],
+    demo: bool = False,
+):
+    """
+    Safely load tabular/log data (.csv, .tsv, .json, .jsonl).
+    Raises FileNotFoundError if an explicit data_path does not exist (never silently fakes data).
+    """
+    import pandas as pd
+
+    if demo or not data_path:
+        return demo_builder()
+
+    if not os.path.exists(data_path):
+        raise FileNotFoundError(f"Input data file not found: {data_path}")
+
+    ext = os.path.splitext(data_path)[1].lower()
+    if ext in [".tsv", ".txt"]:
+        df = pd.read_csv(data_path, sep="\t")
+    elif ext == ".jsonl":
+        df = pd.read_json(data_path, lines=True)
+    elif ext == ".json":
+        try:
+            df = pd.read_json(data_path)
+        except ValueError:
+            df = pd.read_json(data_path, lines=True)
+    else:
+        df = pd.read_csv(data_path)
+
+    print(f"[INFO] Loaded input data from: {data_path} ({len(df)} rows)")
+    return df
 
 
 def despine(ax, top: bool = True, right: bool = True, left: bool = False, bottom: bool = False):
@@ -361,10 +427,16 @@ def format_scientific_log_axis(ax, axis: str = "x", base: int = 10):
     target_axis.set_major_formatter(ticker.LogFormatterMathtext(base=base))
 
 
-def save_figure(fig, filepath: str, dpi: int = 600, transparent: bool = False):
+def save_figure(
+    fig,
+    filepath: str,
+    dpi: int = 600,
+    transparent: bool = False,
+    preview_png: bool = False,
+) -> Optional[str]:
     """
     保存高分辨率图表。支持 PDF (首选矢量), SVG, EPS, PNG, TIFF。
-    自动保证目录存在，采用无损压缩与抗锯齿。
+    自动保证目录存在，采用无损压缩与抗锯齿；可选同步导出 _preview.png 供视觉自检。
     """
     out_dir = os.path.dirname(filepath)
     if out_dir and not os.path.exists(out_dir):
@@ -374,7 +446,7 @@ def save_figure(fig, filepath: str, dpi: int = 600, transparent: bool = False):
     save_kwargs = {
         "dpi": dpi,
         "bbox_inches": "tight",
-        "pad_inches": 0.05,
+        "pad_inches": 0.11,
         "transparent": transparent
     }
     
@@ -387,6 +459,20 @@ def save_figure(fig, filepath: str, dpi: int = 600, transparent: bool = False):
     else:
         fig.savefig(filepath, **save_kwargs)
     print(f"[OK] Figure successfully saved: {filepath} (Format: {ext.upper() or 'PNG'}, DPI: {dpi})")
+
+    if preview_png and ext in [".pdf", ".eps", ".svg"]:
+        preview_path = os.path.splitext(filepath)[0] + "_preview.png"
+        fig.savefig(
+            preview_path,
+            format="png",
+            dpi=min(dpi, 300),
+            bbox_inches="tight",
+            pad_inches=0.11,
+            transparent=transparent,
+        )
+        print(f"[OK] Companion preview PNG saved: {preview_path} (DPI: {min(dpi, 300)})")
+        return preview_path
+    return None
 
 
 def get_semantic_palette(

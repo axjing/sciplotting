@@ -18,6 +18,10 @@ from global_style import (
     get_figsize,
     mm_to_inches,
     apply_journal_style,
+    journal_style,
+    setup_figure,
+    load_tabular_data,
+    save_figure,
     direct_label_lines,
     plot_paired_comparison,
     get_semantic_palette,
@@ -27,6 +31,8 @@ from global_style import (
 from check_palette import audit_palette
 from verify_render import audit_rendered_image
 from compose_figure import build_demo_figure, build_hero_figure, FigureComposer
+import plot_stats
+import plot_benchmark
 from plot_stats import generate_synthetic_data
 from plot_omics import generate_synthetic_omics_data
 from plot_survival import generate_synthetic_survival_data, compute_km_survival
@@ -219,6 +225,115 @@ class TestComposeAndVerify(unittest.TestCase):
             self.assertTrue(os.path.exists(test_hero))
             self.assertIn("latex_snippet", res)
             self.assertIn(r"\begin{figure*}", res["latex_snippet"])
+
+
+class TestUniversalPrimitivesAndSafety(unittest.TestCase):
+    """测试 AI、AI4Science 与工程通用原语、统计诚实性与真·视觉闭环"""
+
+    def test_journal_style_context_does_not_leak(self):
+        import matplotlib as mpl
+        mpl.rcParams["axes.spines.top"] = True
+        with journal_style("neurips-single"):
+            self.assertFalse(mpl.rcParams["axes.spines.top"])
+            self.assertEqual(mpl.rcParams["mathtext.fontset"], "stix")
+        self.assertTrue(mpl.rcParams["axes.spines.top"])
+
+        fig, ax = setup_figure("icml-single", aspect_ratio=0.75)
+        self.assertIsNotNone(ax)
+        import matplotlib.pyplot as plt
+        plt.close(fig)
+
+    def test_load_tabular_data_strict_and_formats(self):
+        import json as _json
+        with self.assertRaises(FileNotFoundError):
+            load_tabular_data("/nonexistent/path/missing.csv", lambda: generate_synthetic_data("bar"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            jsonl_path = os.path.join(tmpdir, "train.jsonl")
+            with open(jsonl_path, "w", encoding="utf-8") as f:
+                f.write(_json.dumps({"Step": 0, "Loss": 1.5, "Model": "Ours"}) + "\n")
+                f.write(_json.dumps({"Step": 10, "Loss": 0.6, "Model": "Ours"}) + "\n")
+            df = load_tabular_data(jsonl_path, lambda: generate_synthetic_data("bar"))
+            self.assertEqual(len(df), 2)
+            self.assertIn("Loss", df.columns)
+
+    def test_verify_render_pdf_preview_and_warn(self):
+        import matplotlib.pyplot as plt
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pdf_path = os.path.join(tmpdir, "fig_no_preview.pdf")
+            fig, ax = setup_figure("neurips-single")
+            ax.plot([0, 1, 2], [1, 3, 2], color="#174EA6")
+            save_figure(fig, pdf_path, preview_png=False)
+            plt.close(fig)
+
+            with mock.patch("verify_render.shutil.which", return_value=None):
+                warn_report = audit_rendered_image(pdf_path, journal_key="neurips-single")
+                self.assertEqual(warn_report["status"], "WARN")
+
+            pdf_prev_path = os.path.join(tmpdir, "fig_with_preview.pdf")
+            fig2, ax2 = setup_figure("neurips-single")
+            ax2.plot([0, 1, 2], [1, 3, 2], color="#174EA6")
+            prev_png = save_figure(fig2, pdf_prev_path, preview_png=True)
+            plt.close(fig2)
+            self.assertIsNotNone(prev_png)
+            self.assertTrue(os.path.exists(prev_png))
+
+            pass_report = audit_rendered_image(pdf_prev_path, journal_key="neurips-single")
+            self.assertEqual(pass_report["status"], "PASS")
+            self.assertEqual(pass_report["audited_preview"], prev_png)
+
+    def test_plot_stats_small_n_guard_real_stats_and_roc(self):
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        df_small = pd.DataFrame({
+            "Group": ["A", "A", "A", "B", "B", "B"],
+            "Score": [1.0, 1.2, 1.1, 2.5, 2.7, 2.6],
+        })
+        fig, ax = setup_figure("nature-single")
+        # Should degrade gracefully to dot plot without raising
+        plot_stats.plot_box(df_small, get_palette("nature_main_5"), ax, "Score", "Group", run_stats=False)
+        # No hardcoded significance brackets when run_stats=False
+        self.assertEqual(len(ax.texts), 0)
+        plt.close(fig)
+
+        fig_stats, ax_stats = setup_figure("nature-single")
+        plot_stats.plot_bar(df_small, get_palette("nature_main_5"), ax_stats, "Score", "Group", run_stats=True)
+        self.assertGreaterEqual(len(ax_stats.texts), 1)
+        plt.close(fig_stats)
+
+        df_roc = generate_synthetic_data("roc")
+        fig_roc, ax_roc = setup_figure("nature-single")
+        plot_stats.plot_roc(df_roc, get_palette("nature_main_5"), ax_roc)
+        self.assertIn("AUC", ax_roc.get_legend().get_texts()[0].get_text())
+        plt.close(fig_roc)
+
+    def test_plot_benchmark_real_r2_training_and_matrix(self):
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        # Non-ideal power-law data must NOT output hardcoded 0.994
+        df_noisy = pd.DataFrame({"X": [1.0, 2.0, 4.0, 8.0, 16.0], "Y": [10.0, 9.5, 3.0, 6.0, 1.2]})
+        fig_sc, ax_sc = setup_figure("icml-single")
+        plot_benchmark.plot_scaling_laws(df_noisy, get_palette("nature_main_5"), ax_sc, slope_triangle=True)
+        annotation_text = " ".join(t.get_text() for t in ax_sc.texts)
+        self.assertNotIn("0.994", annotation_text)
+        self.assertIn("slope =", annotation_text)
+        plt.close(fig_sc)
+
+        df_train = generate_benchmark_data("training")
+        fig_tr, ax_tr = setup_figure("neurips-single")
+        plot_benchmark.plot_training_curves(df_train, get_palette("nature_main_5"), ax_tr)
+        self.assertGreaterEqual(len(ax_tr.collections), 3)
+        plt.close(fig_tr)
+
+        df_mat = generate_benchmark_data("matrix")
+        fig_mat, ax_mat = setup_figure("icml-single")
+        plot_benchmark.plot_matrix(df_mat, ax_mat, fig_mat)
+        self.assertEqual(len(ax_mat.texts), 16)
+        plt.close(fig_mat)
 
 
 if __name__ == "__main__":

@@ -143,6 +143,58 @@ class TestDoctorAndManifests(unittest.TestCase):
         self.assertEqual(report["track_b_arch_svg"], "ready")
         self.assertIn(report["status"], {"PASS", "WARN"})
         self.assertIsInstance(report["python_packages"], list)
+        tool_names = {b["name"] for b in report["optional_toolchains"]}
+        self.assertNotIn("Rscript", tool_names)
+        self.assertIn("pdftoppm", tool_names)
+
+    def test_build_from_spec_and_mermaid_redraw(self):
+        spec = {
+            "title": "AI4Science & Engineering Pipeline",
+            "subtitle": "Domain-agnostic method diagram",
+            "tag": "METHOD · OVERVIEW",
+            "columns": [
+                {"zone": "Domain Input", "nodes": [{"id": "in", "title": "Raw Observation", "subtitle": "[B, C, H, W]"}]},
+                {"zone": "AI Core", "tone": "focal", "nodes": [{"id": "enc", "title": "Foundation Backbone", "badge": "Focal", "status": "focal"}]},
+                {"zone": "Feedback", "nodes": [{"id": "out", "title": "Verified Action", "status": "added"}]},
+            ],
+            "edges": [
+                {"from": "in", "to": "enc", "label": "tokenize", "focal": True},
+                {"from": "enc", "to": "out", "label": "decode"},
+            ],
+            "footer": "Zero manual coordinates; 8px grid snapped.",
+        }
+        canvas = arch.build_from_spec(spec)
+        self.assertEqual(canvas.check_geometry(), [])
+
+        mmd = """
+        flowchart LR
+          subgraph Data
+            A[Observation]
+          end
+          subgraph Model
+            B[Solver Core]
+          end
+          A -->|embed| B
+          B -.->|feedback| A
+        """
+        mmd_spec = arch.parse_mermaid_flowchart(mmd)
+        mmd_canvas = arch.build_from_spec(mmd_spec)
+        self.assertEqual(mmd_canvas.check_geometry(), [])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_html = Path(tmpdir) / "spec.html"
+            out_html.write_text(canvas.to_html("Spec"), encoding="utf-8")
+            rep = vas.audit_arch_svg(str(out_html))
+            self.assertEqual(rep["status"], "PASS", f"Unexpected issues: {rep}")
+
+    def test_verify_arch_svg_detects_title_badge_overlap(self):
+        c = arch.ArchCanvas(400, 220)
+        c.add_card(24, 24, 150, 76, "Very Long Component Title", badge="BadgeText")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_svg = Path(tmpdir) / "collide.svg"
+            out_svg.write_text(c.to_svg(), encoding="utf-8")
+            rep = vas.audit_arch_svg(str(out_svg))
+            self.assertTrue(any("title-badge overlap" in w for w in rep["warnings"]))
 
     def test_plugin_manifests_valid_json(self):
         manifest_paths = [

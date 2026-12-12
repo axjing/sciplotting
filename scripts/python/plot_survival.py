@@ -23,8 +23,10 @@ from scipy.stats import chi2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
+    generate_latex_snippet,
     get_figsize,
     get_palette,
+    load_tabular_data,
     save_figure,
 )
 
@@ -122,7 +124,7 @@ def generate_synthetic_survival_data() -> pd.DataFrame:
     return pd.concat([df_ctrl, df_treat], ignore_index=True)
 
 
-def plot_kaplan_meier(df: pd.DataFrame, time_col: str, event_col: str, group_col: str, colors: list, output_path: str, journal: str = "nature-single"):
+def plot_kaplan_meier(df: pd.DataFrame, time_col: str, event_col: str, group_col: str, colors: list, output_path: str, journal: str = "nature-single", preview_png: bool = False):
     """绘制完整的 KM 曲线与对齐的风险人群表"""
     groups = df[group_col].unique()
 
@@ -200,33 +202,34 @@ def plot_kaplan_meier(df: pd.DataFrame, time_col: str, event_col: str, group_col
         ax_table.text(t, -0.3, str(t), fontsize=6.0, ha="center", va="top")
     ax_table.text((table_times[0] + table_times[-1]) / 2, -0.7, "Time (months)", fontsize=7.0, ha="center", va="top")
 
-    save_figure(fig, output_path)
+    save_figure(fig, output_path, preview_png=preview_png)
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description="顶刊临床生存分析图生成器 (plot_survival.py)")
-    parser.add_argument("--data", type=str, default=None, help="输入数据 CSV 路径 (需包含时间、事件与分组列)")
+    parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl，需包含时间、事件与分组列)")
     parser.add_argument("--time-col", type=str, default="Time", help="随访时间列名")
     parser.add_argument("--event-col", type=str, default="Status", help="事件指示列名 (1: 发生事件, 0: 删失)")
     parser.add_argument("--group-col", type=str, default="Arm", help="治疗/队列分组列名")
     parser.add_argument("--journal", type=str, default="nature-single", help="期刊预设")
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称")
     parser.add_argument("--output", type=str, default="Fig_survival.pdf", help="导出文件路径")
+    parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
+    parser.add_argument("--latex", action="store_true", help="同步输出 Overleaf / LaTeX figure 代码块")
     parser.add_argument("--demo", action="store_true", help="强制运行临床演示数据")
     args = parser.parse_args()
 
-    apply_journal_style(journal=args.journal.split("-")[0])
+    apply_journal_style(journal=args.journal)
     colors = get_palette(args.palette)
 
-    if args.data and not args.demo and os.path.exists(args.data):
-        df = pd.read_csv(args.data)
-        print(f"[INFO] Loaded survival dataset from {args.data} ({len(df)} patients)")
-    else:
-        df = generate_synthetic_survival_data()
-        print("[INFO] Using synthetic clinical oncology cohort demo data")
+    df = load_tabular_data(args.data, generate_synthetic_survival_data, demo=args.demo)
+    plot_kaplan_meier(df, args.time_col, args.event_col, args.group_col, colors, args.output, journal=args.journal, preview_png=args.preview)
 
-    plot_kaplan_meier(df, args.time_col, args.event_col, args.group_col, colors, args.output, journal=args.journal)
+    if args.latex:
+        is_double = "double" in args.journal.lower() or "1.5" in args.journal.lower()
+        caption = f"**Kaplan-Meier survival analysis.** Cohort overview across n={len(df)} observations."
+        print("\n" + generate_latex_snippet(args.output, caption, label="fig:survival", is_double_column=is_double))
 
 
 if __name__ == "__main__":

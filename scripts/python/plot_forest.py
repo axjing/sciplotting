@@ -22,8 +22,10 @@ from typing import Dict, List, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
+    generate_latex_snippet,
     get_figsize,
     get_palette,
+    load_tabular_data,
     save_figure,
 )
 
@@ -52,7 +54,7 @@ def generate_synthetic_meta_data() -> pd.DataFrame:
     })
 
 
-def plot_forest(df: pd.DataFrame, study_col: str, hr_col: str, lower_col: str, upper_col: str, weight_col: str, output_path: str, journal: str = "nature-single", palette: str = "nature_main_5"):
+def plot_forest(df: pd.DataFrame, study_col: str, hr_col: str, lower_col: str, upper_col: str, weight_col: str, output_path: str, journal: str = "nature-single", palette: str = "nature_main_5", preview_png: bool = False):
     """绘制顶刊标准森林图"""
     figsize = get_figsize(journal, aspect_ratio=0.85)
     fig, ax = plt.subplots(figsize=figsize)
@@ -139,13 +141,13 @@ def plot_forest(df: pd.DataFrame, study_col: str, hr_col: str, lower_col: str, u
     ax.spines["left"].set_visible(False)
     ax.tick_params(left=False)
 
-    save_figure(fig, output_path)
+    save_figure(fig, output_path, preview_png=preview_png)
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description="顶刊 Meta 分析与风险比森林图生成器 (plot_forest.py)")
-    parser.add_argument("--data", type=str, default=None, help="输入数据 CSV 路径")
+    parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl)")
     parser.add_argument("--study-col", type=str, default="Study", help="研究/试验名称列")
     parser.add_argument("--hr-col", type=str, default="HR", help="点估计效应量列名 (HR / RR / OR)")
     parser.add_argument("--lower-col", type=str, default="CI_Lower", help="置信区间下限列名")
@@ -154,19 +156,20 @@ def main():
     parser.add_argument("--journal", type=str, default="nature-single", help="期刊预设")
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称")
     parser.add_argument("--output", type=str, default="Fig_forest.pdf", help="导出文件路径")
+    parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
+    parser.add_argument("--latex", action="store_true", help="同步输出 Overleaf / LaTeX figure 代码块")
     parser.add_argument("--demo", action="store_true", help="强制运行演示数据")
     args = parser.parse_args()
 
-    apply_journal_style(journal=args.journal.split("-")[0])
+    apply_journal_style(journal=args.journal)
+    df = load_tabular_data(args.data, generate_synthetic_meta_data, demo=args.demo)
 
-    if args.data and not args.demo and os.path.exists(args.data):
-        df = pd.read_csv(args.data)
-        print(f"[INFO] Loaded meta-analysis data from {args.data} ({len(df)} trials)")
-    else:
-        df = generate_synthetic_meta_data()
-        print("[INFO] Using synthetic clinical RCT meta-analysis demo data")
+    plot_forest(df, args.study_col, args.hr_col, args.lower_col, args.upper_col, args.weight_col, args.output, journal=args.journal, palette=args.palette, preview_png=args.preview)
 
-    plot_forest(df, args.study_col, args.hr_col, args.lower_col, args.upper_col, args.weight_col, args.output, journal=args.journal, palette=args.palette)
+    if args.latex:
+        is_double = "double" in args.journal.lower() or "1.5" in args.journal.lower()
+        caption = f"**Meta-analysis forest plot.** Pooled effect estimate across {len(df)} studies."
+        print("\n" + generate_latex_snippet(args.output, caption, label="fig:forest", is_double_column=is_double))
 
 
 if __name__ == "__main__":
