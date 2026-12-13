@@ -82,26 +82,31 @@ def _audit_raster_image(
         "right": count_non_bg(right_border),
     }
 
-    clipped_edges = [k for k, v in border_hits.items() if v > (w_px * 0.05)]
+    edge_limits = {
+        "top": w_px * 0.05,
+        "bottom": w_px * 0.05,
+        "left": h_px * 0.05,
+        "right": h_px * 0.05,
+    }
+    clipped_edges = [k for k, v in border_hits.items() if v > edge_limits[k]]
     self_healing_code = []
 
     if clipped_edges:
         warnings.append(f"检测到边缘溢出或文字贴边风险 (发生于: {', '.join(clipped_edges)})，可能存在标签或刻度截断！")
-        recommendations.append("设置 bbox_inches='tight' 并将 pad_inches 适度增大至 0.08。")
+        recommendations.append("使用 tight 裁剪导出时，请增大 save_figure(..., pad_inches=0.16) 或扩展坐标轴边界。")
+        self_healing_code.append("save_figure(fig, output_path, pad_inches=0.16)")
         if "bottom" in clipped_edges:
-            recommendations.append("X 轴刻度或标签贴边截断：增加底部边距并旋转刻度。")
-            self_healing_code.append("fig.subplots_adjust(bottom=0.22)")
+            recommendations.append("X 轴刻度或标签贴边截断：旋转刻度或增加刻度间距。")
             self_healing_code.append("ax.tick_params(axis='x', pad=6, labelrotation=25)")
         if "left" in clipped_edges:
-            recommendations.append("Y 轴标签或长数值贴边截断：增加左侧边距并对齐 Y 轴。")
-            self_healing_code.append("fig.subplots_adjust(left=0.20)")
+            recommendations.append("Y 轴标签或长数值贴边截断：对齐多子图 Y 轴并保留安全留白。")
             self_healing_code.append("fig.align_ylabels()")
         if "right" in clipped_edges:
-            recommendations.append("右侧图例或标签溢出：增加右侧边距。")
-            self_healing_code.append("fig.subplots_adjust(right=0.90)")
+            recommendations.append("右侧直接标注或图例贴边：适度向右放宽 xlim。")
+            self_healing_code.append("x_lo, x_hi = ax.get_xlim(); ax.set_xlim(x_lo, x_hi + (x_hi - x_lo) * 0.12)")
         if "top" in clipped_edges:
-            recommendations.append("顶部子图序号或标题贴边：增加顶部留白。")
-            self_healing_code.append("fig.subplots_adjust(top=0.92)")
+            recommendations.append("顶部标题或图元贴边：适度向上放宽 ylim。")
+            self_healing_code.append("y_lo, y_hi = ax.get_ylim(); ax.set_ylim(y_lo, y_hi + (y_hi - y_lo) * 0.08)")
 
     # 4. 对比度范围 (Michelson Contrast)
     gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]

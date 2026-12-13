@@ -11,8 +11,12 @@ compose_figure.py - 顶刊多子图拼版编排器 (Multi-Panel Figure Composer)
 """
 
 import argparse
+import math
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 import matplotlib.image as mpimg
@@ -112,7 +116,7 @@ class FigureComposer:
             label = self.get_panel_label(len(self.panels))
 
         # 注入标准子图序号 (顶级无衬线粗体)
-        ax.text(
+        text_obj = ax.text(
             label_offset[0],
             label_offset[1],
             label,
@@ -128,7 +132,13 @@ class FigureComposer:
         if plot_func:
             plot_func(ax, **kwargs)
 
-        self.panels.append({"ax": ax, "label": label})
+        self.panels.append({
+            "ax": ax,
+            "label": label,
+            "text_obj": text_obj,
+            "row": r.start or 0,
+            "col": c.start or 0,
+        })
         return ax
 
     def add_image_panel(
@@ -162,9 +172,50 @@ class FigureComposer:
 
         return ax
 
+    def align_panel_labels(self):
+        """Align panel labels vertically by column and horizontally by row in figure space."""
+        if len(self.panels) <= 1:
+            return
+        try:
+            self.fig.canvas.draw()
+        except Exception:
+            return
+
+        by_col: Dict[int, List[Dict]] = {}
+        by_row: Dict[int, List[Dict]] = {}
+        for p in self.panels:
+            by_col.setdefault(int(p.get("col", 0)), []).append(p)
+            by_row.setdefault(int(p.get("row", 0)), []).append(p)
+
+        for col_panels in by_col.values():
+            if len(col_panels) <= 1:
+                continue
+            min_x0 = min(p["ax"].get_position().x0 for p in col_panels)
+            any_visible_axis = any(p["ax"].axison for p in col_panels)
+            x_fig = min_x0 - (0.048 if any_visible_axis else 0.022)
+            for p in col_panels:
+                pos = p["ax"].get_position()
+                if pos.width > 0:
+                    new_x_axes = (x_fig - pos.x0) / pos.width
+                    _, cur_y = p["text_obj"].get_position()
+                    p["text_obj"].set_position((new_x_axes, cur_y))
+
+        for row_panels in by_row.values():
+            if len(row_panels) <= 1:
+                continue
+            max_y1 = max(p["ax"].get_position().y1 for p in row_panels)
+            y_fig = max_y1 + 0.015
+            for p in row_panels:
+                pos = p["ax"].get_position()
+                if pos.height > 0:
+                    cur_x, _ = p["text_obj"].get_position()
+                    new_y_axes = (y_fig - pos.y0) / pos.height
+                    p["text_obj"].set_position((cur_x, new_y_axes))
+
     def save(self, filepath: str, dpi: int = 600, preview_png: bool = False):
         """导出出版级多子图拼版文件"""
         align_axis_labels(self.fig)
+        self.align_panel_labels()
         save_figure(self.fig, filepath, dpi=dpi, preview_png=preview_png)
         plt.close(self.fig)
 
@@ -215,24 +266,23 @@ class FigureComposer:
 
 def _demo_bar_panel(ax):
     import numpy as np
-    groups = ["Vehicle", "Drug-A", "Drug-B", "Synergy"]
-    means = [24.5, 41.2, 36.8, 62.4]
-    sems = [2.1, 3.4, 2.9, 4.2]
-    colors = ["#4E79A7", "#76B7B2", "#F28E2B", "#E15759"]
+    groups = ["Baseline", "Variant-A", "Variant-B", "Ours"]
+    means = [54.5, 68.2, 63.8, 84.4]
+    sds = [2.8, 3.4, 2.9, 3.1]
+    colors = ["#8C8C8C", "#4E79A7", "#76B7B2", "#E15759"]
     x = np.arange(len(groups))
 
-    ax.bar(x, means, yerr=sems, capsize=2.5, color=colors, alpha=0.8, edgecolor="#262626", linewidth=0.8, error_kw={"elinewidth": 0.8, "ecolor": "#262626"})
-    np.random.seed(42)
+    ax.bar(x, means, yerr=sds, capsize=2.5, color=colors, alpha=0.8, edgecolor="#262626", linewidth=0.8, error_kw={"elinewidth": 0.8, "ecolor": "#262626"})
+    rng = np.random.default_rng(42)
     for i, m in enumerate(means):
-        pts = np.random.normal(m, 3.5, 6)
-        ax.scatter(np.repeat(x[i], 6) + np.random.normal(0, 0.04, 6), pts, color=colors[i], edgecolors="#262626", s=18, linewidth=0.6, alpha=0.9, zorder=3)
+        pts = rng.normal(m, sds[i], 6)
+        ax.scatter(np.repeat(x[i], 6) + rng.normal(0, 0.04, 6), pts, color=colors[i], edgecolors="#262626", s=18, linewidth=0.6, alpha=0.9, zorder=3)
 
     ax.set_xticks(x)
     ax.set_xticklabels(groups, rotation=20, ha="right")
-    ax.set_ylabel("Tumor Burden (% of control)")
-    # 显著性标注
+    ax.set_ylabel("Benchmark Score (%)")
     from global_style import add_significance_bracket
-    add_significance_bracket(ax, 0, 3, 70.0, 2.5, text="***", text_offset=1.5)
+    add_significance_bracket(ax, 0, 3, 92.0, 2.5, text="***", text_offset=1.5)
 
 
 def _demo_line_panel(ax):
@@ -406,16 +456,112 @@ def build_hero_figure(journal: str = "nature-double", output_path: str = "Fig1_h
     return {"output": output_path, "caption": caption, "latex_snippet": latex_snip}
 
 
+def _resolve_raster_panel(panel_path: str, tmpdir: str, idx: int) -> str:
+    """Resolve PNG/TIFF/JPG directly, or rasterize PDF via companion _preview.png / pdftoppm."""
+    if not os.path.exists(panel_path):
+        raise FileNotFoundError(f"Panel image not found: {panel_path}")
+    ext = os.path.splitext(panel_path)[1].lower()
+    if ext != ".pdf":
+        return panel_path
+
+    stem = os.path.splitext(panel_path)[0]
+    for cand in (f"{stem}_preview.png", f"{stem}.png"):
+        if os.path.exists(cand):
+            return cand
+
+    pdftoppm = shutil.which("pdftoppm")
+    if pdftoppm:
+        prefix = os.path.join(tmpdir, f"panel_{idx}")
+        proc = subprocess.run([pdftoppm, "-png", "-r", "300", "-singlefile", panel_path, prefix], capture_output=True, text=True)
+        out_png = prefix + ".png"
+        if proc.returncode == 0 and os.path.exists(out_png):
+            return out_png
+
+    raise ValueError(
+        f"PDF panel '{panel_path}' requires a companion _preview.png (use --preview) or `pdftoppm` for GridSpec composition."
+    )
+
+
+def build_panels_figure(
+    panel_paths: List[str],
+    journal: str = "nature-double",
+    output_path: str = "Fig1_master.pdf",
+    layout: Optional[str] = None,
+    labels: Optional[List[str]] = None,
+    preview_png: bool = False,
+) -> Dict:
+    """Compose existing sub-figure files (.png/.tif/.pdf with preview) into an aligned multi-panel figure."""
+    n = len(panel_paths)
+    if n == 0:
+        raise ValueError("At least one panel image path is required.")
+
+    if layout:
+        parts = layout.lower().split("x")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid layout '{layout}'. Expected '<rows>x<cols>', e.g. '2x2'.")
+        nrows, ncols = int(parts[0]), int(parts[1])
+        if nrows * ncols < n:
+            raise ValueError(f"Layout {nrows}x{ncols} cannot accommodate {n} panels.")
+    else:
+        ncols = n if n <= 3 else 2
+        nrows = math.ceil(n / ncols)
+
+    aspect_ratio = round(min(1.25, max(0.38, 0.40 * nrows)), 2)
+    composer = FigureComposer(
+        journal=journal,
+        nrows=nrows,
+        ncols=ncols,
+        aspect_ratio=aspect_ratio,
+        wspace=0.14,
+        hspace=0.18,
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for i, p_path in enumerate(panel_paths):
+            r, c = divmod(i, ncols)
+            resolved = _resolve_raster_panel(p_path, tmpdir, i)
+            lbl = labels[i] if (labels and i < len(labels)) else None
+            composer.add_image_panel(r, c, resolved, label=lbl, label_offset=(-0.05, 1.04))
+
+        composer.save(output_path, preview_png=preview_png)
+
+    headline = "Multi-panel experimental evaluation and architectural overview."
+    context = f"Composite layout ({nrows}x{ncols}) combining {n} standardized subpanels."
+    stats_def = "See individual panel protocols for sample sizes and uncertainty definitions."
+    encodings = "Panels arranged in reading order."
+    caption = composer.generate_caption_draft(headline, context, stats_def, encodings)
+    latex_snip = composer.to_latex_snippet(
+        output_path, headline=headline, context=context, stats_def=stats_def, encodings=encodings, label="fig:composite"
+    )
+    print(f"[OK] Composed {n} panels ({nrows}x{ncols}) -> {output_path}")
+    return {"output": output_path, "caption": caption, "latex_snippet": latex_snip}
+
+
 def main():
     parser = argparse.ArgumentParser(description="顶刊多子图拼版编排器 (compose_figure.py)")
     parser.add_argument("--journal", type=str, default="nature-double", help="目标期刊预设 (如 nature-double, science-double, cell-double)")
     parser.add_argument("--output", type=str, default="Fig1_composite.pdf", help="导出文件路径 (支持 .pdf, .svg, .png, .tiff)")
+    parser.add_argument("--panels", nargs="+", default=None, help="直接拼版已有子图文件路径列表 (.png/.tif/.pdf)")
+    parser.add_argument("--layout", type=str, default=None, help="网格行列 (例如 1x2, 2x2)")
+    parser.add_argument("--labels", nargs="+", default=None, help="自定义子图标号列表 (例如 a b c d)")
     parser.add_argument("--hero", action="store_true", help="构建 Figure 1 Hero 门面复合大图 (左机制流 + 右帕累托)")
     parser.add_argument("--preview", action="store_true", help="导出矢量图时同步保存 _preview.png 供视觉质检")
+    parser.add_argument("--latex", action="store_true", help="同步输出 Overleaf / LaTeX figure 代码块")
     parser.add_argument("--demo", action="store_true", default=True, help="运行完整四子图拼版演示")
     args = parser.parse_args()
 
-    if args.hero:
+    if args.panels:
+        res = build_panels_figure(
+            args.panels,
+            journal=args.journal,
+            output_path=args.output,
+            layout=args.layout,
+            labels=args.labels,
+            preview_png=args.preview,
+        )
+        if args.latex:
+            print("\n" + res["latex_snippet"])
+    elif args.hero:
         res = build_hero_figure(journal=args.journal, output_path=args.output, preview_png=args.preview)
         print("\n" + res["latex_snippet"])
     else:

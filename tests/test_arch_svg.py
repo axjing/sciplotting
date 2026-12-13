@@ -196,6 +196,50 @@ class TestDoctorAndManifests(unittest.TestCase):
             rep = vas.audit_arch_svg(str(out_svg))
             self.assertTrue(any("title-badge overlap" in w for w in rep["warnings"]))
 
+    def test_parse_mermaid_handles_styles_aliases_and_chains(self):
+        mmd = """
+        flowchart LR
+          subgraph Stage1 ["Stage 1: Data"]
+            A["Raw Input<br/>100k rows"] --> B[Clean] -.-> C[Train]
+          end
+          style A fill:#F8F9FA,stroke:#4E79A7
+          classDef hidden display:none;
+        """
+        spec = arch.parse_mermaid_flowchart(mmd)
+        node_ids = [n["id"] for col in spec["columns"] for n in col["nodes"]]
+        self.assertEqual(node_ids, ["A", "B", "C"])
+        self.assertEqual(spec["columns"][0]["zone"], "Stage 1: Data")
+        self.assertEqual(spec["columns"][0]["nodes"][0]["subtitle"], "100k rows")
+        self.assertEqual(len(spec["edges"]), 2)
+
+        canvas = arch.build_from_spec(spec)
+        self.assertEqual(canvas.check_geometry(), [])
+
+    def test_connect_detours_around_middle_card(self):
+        c = arch.ArchCanvas(860, 360)
+        c.add_header("Skip Connection Test", "Detours around intermediate node")
+        c.add_row(
+            [
+                {"id": "A", "title": "Encoder"},
+                {"id": "B", "title": "Bottleneck"},
+                {"id": "C", "title": "Decoder"},
+            ],
+            x_start=48,
+            y=160,
+            card_w=190,
+            card_h=80,
+            gap=70,
+        )
+        c.connect("A", "B", label="h1")
+        c.connect("B", "C", label="h2")
+        c.connect("A", "C", label="residual", style="dashed", is_focal=True)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_html = Path(tmpdir) / "detour.html"
+            out_html.write_text(c.to_html("Detour"), encoding="utf-8")
+            rep = vas.audit_arch_svg(str(out_html))
+            self.assertEqual(rep["status"], "PASS", f"Unexpected detour warnings/issues: {rep}")
+
     def test_plugin_manifests_valid_json(self):
         manifest_paths = [
             REPO_ROOT / ".claude-plugin" / "plugin.json",

@@ -53,9 +53,9 @@ npx skills add . -g --all
 
 ### 1. Multi-Seed AI Training Curves & Confusion/Ablation Matrix
 ```bash
-# Multi-seed mean +/- SD curves with Tufte direct line labeling + preview + LaTeX snippet
+# Multi-seed mean +/- SD curves with EMA smoothing + Tufte direct labeling + preview + LaTeX snippet
 python scripts/python/plot_benchmark.py \
-  --type training --journal neurips-single --preview --latex --output Fig_train.pdf
+  --type training --smooth 0.85 --journal neurips-single --preview --latex --output Fig_train.pdf
 
 # Confusion / similarity / ablation heatmap with contrast-aware cell annotations
 python scripts/python/plot_benchmark.py \
@@ -76,15 +76,16 @@ python scripts/python/plot_benchmark.py \
 # Pareto frontier with automatic label repulsion
 python scripts/python/plot_benchmark.py --type pareto --journal neurips-single --preview --output Fig_pareto.pdf
 
-# Quantitative comparison with real Welch's t-test brackets (--stats)
-python scripts/python/plot_stats.py --type bar --stats --journal nature-single --preview --output Fig_bar.pdf
+# Quantitative comparison (supports --err sd/sem/ci95, --hue-col grouped bars, and --stats)
+python scripts/python/plot_stats.py --type bar --err sd --stats --journal nature-single --preview --output Fig_bar.pdf
 
 # Multi-model ROC / AUC discrimination curves
 python scripts/python/plot_stats.py --type roc --journal nature-single --preview --output Fig_roc.pdf
 ```
 
-### 4. Multi-Panel Master Figure Composition (Figure 1a–d & Hero Teaser)
+### 4. Multi-Panel Master Figure Composition (Existing Panels, Demo & Hero Teaser)
 ```bash
+python scripts/python/compose_figure.py --panels Fig_a.png Fig_b.png --layout 1x2 --journal nature-double --preview --output Fig1_master.pdf
 python scripts/python/compose_figure.py --journal nature-double --preview --output Fig1_master_composite.pdf
 python scripts/python/compose_figure.py --hero --journal nature-double --preview --output Fig1_hero.pdf
 ```

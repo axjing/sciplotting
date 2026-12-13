@@ -21,6 +21,7 @@ from scipy import stats as scipy_stats
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
+    compute_error_summary,
     get_figsize,
     get_palette,
     add_significance_bracket,
@@ -173,17 +174,64 @@ def plot_bar(
     ylabel: Optional[str] = None,
     run_stats: bool = False,
     test_type: str = "ttest",
+    err_type: str = "sd",
+    hue_col: Optional[str] = None,
 ):
-    """绘制顶刊规范柱状图: 均值柱 + SEM 误差棒 + 离散样本散点叠加（不硬编码假显著性）。"""
+    """绘制顶刊规范柱状图: 支持单列对比或分组柱状图 (--hue-col) + SD/SEM/CI95/Bootstrap 误差棒 + 散点叠加。"""
     rng = np.random.default_rng(42)
-    groups = df[group_col].unique()
+    groups = list(df[group_col].unique())
     x_pos = np.arange(len(groups))
+
+    if hue_col and hue_col in df.columns:
+        hues = list(df[hue_col].unique())
+        total_w = 0.78
+        bar_w = total_w / max(1, len(hues))
+        for hi, h_val in enumerate(hues):
+            c = colors[hi % len(colors)]
+            for xi, g_val in enumerate(groups):
+                sub = df[(df[group_col] == g_val) & (df[hue_col] == h_val)][value_col].values
+                if len(sub) == 0:
+                    continue
+                mean, err_lo, err_hi = compute_error_summary(sub, err_type=err_type)
+                cx = x_pos[xi] - total_w / 2.0 + (hi + 0.5) * bar_w
+                ax.bar(
+                    cx,
+                    mean,
+                    width=bar_w * 0.9,
+                    color=c,
+                    alpha=0.78,
+                    edgecolor="#262626",
+                    linewidth=0.7,
+                    yerr=[[err_lo], [err_hi]],
+                    capsize=2.0,
+                    error_kw={"elinewidth": 0.7, "ecolor": "#262626", "capthick": 0.7},
+                    label=str(h_val) if xi == 0 else None,
+                    zorder=2,
+                )
+                if len(sub) <= 20:
+                    jitter = rng.normal(0, bar_w * 0.12, size=len(sub))
+                    ax.scatter(
+                        cx + jitter,
+                        sub,
+                        color=c,
+                        edgecolors="#262626",
+                        linewidths=0.5,
+                        s=16,
+                        alpha=0.9,
+                        zorder=3,
+                    )
+        ax.set_xticks(x_pos)
+        ax.set_xticklabels(groups)
+        ax.set_xlabel(xlabel or group_col)
+        ax.set_ylabel(ylabel or value_col)
+        ax.legend(frameon=False, loc="best", fontsize=5.8)
+        return
+
     width = 0.55
     data_list = [df[df[group_col] == g][value_col].values for g in groups]
 
     for i, sub in enumerate(data_list):
-        mean = np.mean(sub)
-        sem = np.std(sub, ddof=1) / np.sqrt(len(sub)) if len(sub) > 1 else 0.0
+        mean, err_lo, err_hi = compute_error_summary(sub, err_type=err_type)
         c = colors[i % len(colors)]
 
         ax.bar(
@@ -194,7 +242,7 @@ def plot_bar(
             alpha=0.75,
             edgecolor="#262626",
             linewidth=0.8,
-            yerr=sem,
+            yerr=[[err_lo], [err_hi]],
             capsize=2.5,
             error_kw={"elinewidth": 0.8, "ecolor": "#262626", "capthick": 0.8},
             zorder=2,
@@ -492,6 +540,11 @@ def main():
         help="统计图类型: bar, box, violin, line, scatter, paired, roc",
     )
     parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl)")
+    parser.add_argument("--x-col", type=str, default=None, help="指定 X 轴 / 分组列名")
+    parser.add_argument("--y-col", type=str, default=None, help="指定数值列名")
+    parser.add_argument("--group-col", type=str, default=None, help="指定曲线分组列名")
+    parser.add_argument("--hue-col", type=str, default=None, help="bar 模式下指定次级分组列（绘制分组柱状图）")
+    parser.add_argument("--err", choices=["sd", "sem", "ci95", "bootstrap"], default="sd", help="误差棒统计度量 (默认 sd)")
     parser.add_argument("--journal", type=str, default="nature-single", help="目标期刊/顶会预设")
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称 (取自 assets/palettes.json)")
     parser.add_argument("--output", type=str, default="Fig_stats.pdf", help="输出图片路径")
@@ -515,18 +568,33 @@ def main():
 
     cols = list(df.columns)
     if args.type == "bar":
-        plot_bar(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
+        g_col = args.x_col or args.group_col or cols[0]
+        v_col = args.y_col or cols[1]
+        hue_col = args.hue_col
+        if hue_col is None and len(cols) == 3 and args.x_col is None and args.y_col is None and args.group_col is None:
+            if not pd.api.types.is_numeric_dtype(df[cols[2]]):
+                hue_col = cols[2]
+        plot_bar(df, colors, ax, v_col, g_col, xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test, err_type=args.err, hue_col=hue_col)
     elif args.type == "box":
-        plot_box(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
+        g_col = args.x_col or args.group_col or cols[0]
+        v_col = args.y_col or cols[1]
+        plot_box(df, colors, ax, v_col, g_col, xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
     elif args.type == "violin":
-        plot_violin(df, colors, ax, cols[1], cols[0], xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
+        g_col = args.x_col or args.group_col or cols[0]
+        v_col = args.y_col or cols[1]
+        plot_violin(df, colors, ax, v_col, g_col, xlabel=args.xlabel, ylabel=args.ylabel, run_stats=args.stats, test_type=args.test)
     elif args.type == "line":
-        t_col, v_col, g_col = (cols[0], cols[1], cols[2]) if len(cols) >= 3 else ("Step", "Metric", "Method")
+        t_col = args.x_col or (cols[0] if len(cols) >= 3 else "Step")
+        v_col = args.y_col or (cols[1] if len(cols) >= 3 else "Metric")
+        g_col = args.group_col or (cols[2] if len(cols) >= 3 else "Method")
         plot_line(df, colors, ax, t_col, v_col, g_col, xlabel=args.xlabel, ylabel=args.ylabel, direct_label=not args.no_direct_label)
     elif args.type == "scatter":
-        plot_scatter(df, colors, ax, cols[0], cols[1], xlabel=args.xlabel, ylabel=args.ylabel)
+        x_col = args.x_col or cols[0]
+        y_col = args.y_col or cols[1]
+        plot_scatter(df, colors, ax, x_col, y_col, xlabel=args.xlabel, ylabel=args.ylabel)
     elif args.type == "paired":
-        b_col, a_col = (cols[1], cols[2]) if len(cols) >= 3 else (cols[0], cols[1])
+        b_col = args.x_col or (cols[1] if len(cols) >= 3 else cols[0])
+        a_col = args.y_col or (cols[2] if len(cols) >= 3 else cols[1])
         plot_paired_comparison(
             ax,
             df[b_col].values,

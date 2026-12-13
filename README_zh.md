@@ -50,9 +50,9 @@ npx skills add . -g --all
 
 ### 1. AI 多 Seed 训练曲线 & 混淆/消融矩阵
 ```bash
-# 多 Seed 均值 ± SD 阴影带 + Tufte 末端直标 + 伴生预览 + LaTeX 代码块
+# 多 Seed 均值 ± SD 阴影带 + EMA 平滑 + Tufte 末端直标 + 伴生预览 + LaTeX 代码块
 python scripts/python/plot_benchmark.py \
-  --type training --journal neurips-single --preview --latex --output Fig_train.pdf
+  --type training --smooth 0.85 --journal neurips-single --preview --latex --output Fig_train.pdf
 
 # 混淆 / 消融热力矩阵（按亮度自适应反转单元格数值颜色）
 python scripts/python/plot_benchmark.py \
@@ -73,15 +73,16 @@ python scripts/python/plot_benchmark.py \
 # 帕累托前沿（自动避让标签）
 python scripts/python/plot_benchmark.py --type pareto --journal neurips-single --preview --output Fig_pareto.pdf
 
-# 分组定量对比（--stats 计算真实 Welch t-test / Mann-Whitney U 显著性）
-python scripts/python/plot_stats.py --type bar --stats --journal nature-single --preview --output Fig_bar.pdf
+# 分组定量对比（支持 --err sd/sem/ci95、分组柱状图 --hue-col 与真实检验 --stats）
+python scripts/python/plot_stats.py --type bar --err sd --stats --journal nature-single --preview --output Fig_bar.pdf
 
 # 通用多模型 ROC / AUC 判别曲线
 python scripts/python/plot_stats.py --type roc --journal nature-single --preview --output Fig_roc.pdf
 ```
 
-### 4. 多子图主图联合拼版 (Figure 1a–d & Hero 门面大图)
+### 4. 多子图主图联合拼版 (已有子图拼接 / Demo / Hero 门面大图)
 ```bash
+python scripts/python/compose_figure.py --panels Fig_a.png Fig_b.png --layout 1x2 --journal nature-double --preview --output Fig1_master.pdf
 python scripts/python/compose_figure.py --journal nature-double --preview --output Fig1_master_composite.pdf
 python scripts/python/compose_figure.py --hero --journal nature-double --preview --output Fig1_hero.pdf
 ```

@@ -312,6 +312,12 @@ class ArchCanvas:
             cy += h + gap
         return ids
 
+    @staticmethod
+    def _seg_hits_box(p1: Tuple[float, float], p2: Tuple[float, float], box: BoundingBox) -> bool:
+        min_x, max_x = min(p1[0], p2[0]), max(p1[0], p2[0])
+        min_y, max_y = min(p1[1], p2[1]), max(p1[1], p2[1])
+        return (max_x > box.x + 2.0) and (min_x < box.x + box.w - 2.0) and (max_y > box.y + 2.0) and (min_y < box.y + box.h - 2.0)
+
     def connect(
         self,
         src_id: str,
@@ -320,7 +326,7 @@ class ArchCanvas:
         style: str = "solid",
         is_focal: bool = False,
     ) -> None:
-        """Declaratively connect two registered cards with auto-selected ports & orthogonal routing."""
+        """Declaratively connect two registered cards with auto-selected ports, orthogonal routing, and obstacle detour."""
         if src_id not in self._nodes_by_id or dst_id not in self._nodes_by_id:
             raise KeyError(f"Unknown node ID in connect({src_id!r}, {dst_id!r})")
         a = self._nodes_by_id[src_id]
@@ -345,6 +351,33 @@ class ArchCanvas:
                 x1, y1 = acx, a.y
                 x2, y2 = bcx, b.y + b.h
             points = [(x1, (y1 + y2) / 2.0), (x2, (y1 + y2) / 2.0)] if abs(x1 - x2) > 4.0 else None
+
+        # Detour cleanly around intermediate non-endpoint cards if a direct/L-path crosses them
+        pts_full = [(x1, y1)] + (points or []) + [(x2, y2)]
+        obstacles = [
+            box for box in self._card_boxes
+            if box is not a and box is not b
+            and any(self._seg_hits_box(pts_full[k], pts_full[k + 1], box) for k in range(len(pts_full) - 1))
+        ]
+        if obstacles:
+            if abs(dx) >= abs(dy):
+                min_top = min([a.y, b.y] + [o.y for o in obstacles])
+                max_bot = max([a.y + a.h, b.y + b.h] + [o.y + o.h for o in obstacles])
+                if min_top - 26.0 >= 96.0:
+                    detour_y = min_top - 24.0
+                    x1, y1 = acx, a.y
+                    x2, y2 = bcx, b.y
+                else:
+                    detour_y = max_bot + 24.0
+                    x1, y1 = acx, a.y + a.h
+                    x2, y2 = bcx, b.y + b.h
+                points = [(x1, detour_y), (x2, detour_y)]
+            else:
+                max_right = max([a.x + a.w, b.x + b.w] + [o.x + o.w for o in obstacles])
+                detour_x = max_right + 28.0
+                x1, y1 = a.x + a.w, acy
+                x2, y2 = b.x + b.w, bcy
+                points = [(detour_x, y1), (detour_x, y2)]
 
         self.add_arrow(x1, y1, x2, y2, label=label, style=style, is_focal=is_focal, points=points)
 
@@ -909,21 +942,25 @@ def build_from_spec(spec: Dict, theme: Optional[ArchTheme] = None) -> ArchCanvas
     return c
 
 
-def _clean_mmd_token(tok: str) -> Tuple[str, Optional[str]]:
-    """Parse Mermaid node token like `A[Label]`, `A(Label)`, `A{Label}`, or bare `A`."""
-    tok = tok.strip()
+def _clean_mmd_token(tok: str) -> Tuple[str, Optional[str], Optional[str]]:
+    """Parse Mermaid node token like `A[Title<br/>Sub]`, `A(Label)`, `A{Label}`, or bare `A`."""
+    tok = tok.strip().rstrip(";")
     m = re.match(r'^([A-Za-z0-9_.-]+)\s*(?:\[\s*"?([^"\]]+)"?\s*\]|\(\s*"?([^")]+)"?\s*\)|\{\s*"?([^"}]+)"?\s*\})$', tok)
     if m:
         nid = m.group(1)
-        label = next((g for g in m.groups()[1:] if g is not None), nid)
-        return nid, label.strip()
+        raw_lbl = next((g for g in m.groups()[1:] if g is not None), nid).strip()
+        parts = [p.strip() for p in re.split(r"<br\s*/?>|\\n", raw_lbl) if p.strip()]
+        title = parts[0] if parts else nid
+        subtitle = " · ".join(parts[1:]) if len(parts) > 1 else None
+        return nid, title, subtitle
     nid = re.sub(r"[^A-Za-z0-9_.-]", "", tok)
-    return nid or tok, None
+    return nid or tok, None, None
 
 
 def parse_mermaid_flowchart(mmd_text: str) -> Dict:
     """
     Lightweight zero-dependency parser converting Mermaid flowchart (LR/TD) into a Track B spec dict.
+    Handles style/classDef skipping, `subgraph id ["Title"]` aliases, `<br/>` subtitles, and chained edges.
     """
     direction = "LR"
     nodes_map: Dict[str, Dict] = {}
@@ -931,23 +968,31 @@ def parse_mermaid_flowchart(mmd_text: str) -> Dict:
     zones: Dict[str, List[str]] = {}
     active_zone: Optional[str] = None
 
-    def ensure_node(nid: str, label: Optional[str] = None) -> None:
+    def ensure_node(nid: str, title: Optional[str] = None, subtitle: Optional[str] = None) -> None:
         if nid not in nodes_map:
-            nodes_map[nid] = {"id": nid, "title": label or nid}
-        elif label and nodes_map[nid]["title"] == nid:
-            nodes_map[nid]["title"] = label
+            node = {"id": nid, "title": title or nid}
+            if subtitle:
+                node["subtitle"] = subtitle
+            nodes_map[nid] = node
+        else:
+            if title and nodes_map[nid]["title"] == nid:
+                nodes_map[nid]["title"] = title
+            if subtitle and "subtitle" not in nodes_map[nid]:
+                nodes_map[nid]["subtitle"] = subtitle
         if active_zone:
             zones.setdefault(active_zone, [])
             if nid not in zones[active_zone]:
                 zones[active_zone].append(nid)
 
-    edge_pat = re.compile(
-        r'^(.+?)\s*(-->|==>|-\.->|--\s*([^->]+?)\s*-->|==\s*([^=>]+?)\s*==>)\s*(?:\|([^|]+)\|\s*)?(.+)$'
+    arrow_pat = re.compile(
+        r'\s*(-->|==>|-\.->|--\s*([^->|]+?)\s*-->|==\s*([^=>|]+?)\s*==>)\s*(?:\|([^|]+)\|\s*)?'
     )
 
     for raw_line in mmd_text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("%%"):
+            continue
+        if re.match(r'^(?:style|classDef|class|linkStyle|click)\b', line, re.IGNORECASE):
             continue
         dir_m = re.match(r'^(?:flowchart|graph)\s+(LR|RL|TD|TB)\b', line, re.IGNORECASE)
         if dir_m:
@@ -956,37 +1001,47 @@ def parse_mermaid_flowchart(mmd_text: str) -> Dict:
             continue
         sub_m = re.match(r'^subgraph\s+(.+)$', line, re.IGNORECASE)
         if sub_m:
-            active_zone = sub_m.group(1).strip().strip('"')
+            raw_sub = sub_m.group(1).strip()
+            alias_m = re.match(r'^[A-Za-z0-9_.-]+\s*\[\s*"?([^"\]]+)"?\s*\]$', raw_sub)
+            active_zone = alias_m.group(1).strip() if alias_m else raw_sub.strip('"')
             zones.setdefault(active_zone, [])
             continue
         if line.lower() == "end":
             active_zone = None
             continue
 
-        em = edge_pat.match(line)
-        if em:
-            left_tok, arrow_tok, inline_lbl, focal_lbl, pipe_lbl, right_tok = em.groups()
-            src_id, src_lbl = _clean_mmd_token(left_tok)
-            dst_id, dst_lbl = _clean_mmd_token(right_tok)
-            ensure_node(src_id, src_lbl)
-            ensure_node(dst_id, dst_lbl)
-            lbl = (pipe_lbl or inline_lbl or focal_lbl or "").strip() or None
-            is_dashed = "-.->" in arrow_tok
-            is_focal = "==" in arrow_tok
-            edges.append(
-                {
-                    "from": src_id,
-                    "to": dst_id,
-                    "label": lbl,
-                    "style": "dashed" if is_dashed else "solid",
-                    "focal": is_focal,
-                }
-            )
+        matches = list(arrow_pat.finditer(line))
+        if matches:
+            segments: List[str] = []
+            last_idx = 0
+            for m in matches:
+                segments.append(line[last_idx : m.start()])
+                last_idx = m.end()
+            segments.append(line[last_idx:])
+
+            for idx, m in enumerate(matches):
+                src_id, src_title, src_sub = _clean_mmd_token(segments[idx])
+                dst_id, dst_title, dst_sub = _clean_mmd_token(segments[idx + 1])
+                ensure_node(src_id, src_title, src_sub)
+                ensure_node(dst_id, dst_title, dst_sub)
+                arrow_tok, inline_lbl, focal_lbl, pipe_lbl = m.groups()
+                lbl = (pipe_lbl or inline_lbl or focal_lbl or "").strip() or None
+                is_dashed = "-.->" in arrow_tok
+                is_focal = "==" in arrow_tok
+                edges.append(
+                    {
+                        "from": src_id,
+                        "to": dst_id,
+                        "label": lbl,
+                        "style": "dashed" if is_dashed else "solid",
+                        "focal": is_focal,
+                    }
+                )
             continue
 
-        nid, lbl = _clean_mmd_token(line.rstrip(";"))
+        nid, title, sub = _clean_mmd_token(line)
         if nid:
-            ensure_node(nid, lbl)
+            ensure_node(nid, title, sub)
 
     spec: Dict = {"title": "Architecture Flow", "direction": direction, "edges": edges}
     if zones:

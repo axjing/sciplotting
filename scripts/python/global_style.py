@@ -427,12 +427,45 @@ def format_scientific_log_axis(ax, axis: str = "x", base: int = 10):
     target_axis.set_major_formatter(ticker.LogFormatterMathtext(base=base))
 
 
+def compute_error_summary(
+    values,
+    err_type: str = "sd",
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> Tuple[float, float, float]:
+    """
+    Compute (mean, lower_err, upper_err) for 'sd', 'sem', 'ci95', or 'bootstrap' (95% percentile CI).
+    """
+    arr = np.asarray(values, dtype=float)
+    arr = arr[~np.isnan(arr)]
+    if len(arr) == 0:
+        return (0.0, 0.0, 0.0)
+    center = float(np.mean(arr))
+    if len(arr) == 1:
+        return (center, 0.0, 0.0)
+    sd = float(np.std(arr, ddof=1))
+    if err_type == "sem":
+        half = sd / float(np.sqrt(len(arr)))
+        return (center, half, half)
+    if err_type == "ci95":
+        half = 1.96 * sd / float(np.sqrt(len(arr)))
+        return (center, half, half)
+    if err_type == "bootstrap":
+        rng = np.random.default_rng(seed)
+        idx = rng.integers(0, len(arr), size=(n_boot, len(arr)))
+        boot_means = np.mean(arr[idx], axis=1)
+        lo, hi = np.percentile(boot_means, [2.5, 97.5])
+        return (center, max(0.0, center - float(lo)), max(0.0, float(hi) - center))
+    return (center, sd, sd)
+
+
 def save_figure(
     fig,
     filepath: str,
     dpi: int = 600,
     transparent: bool = False,
     preview_png: bool = False,
+    pad_inches: float = 0.11,
 ) -> Optional[str]:
     """
     保存高分辨率图表。支持 PDF (首选矢量), SVG, EPS, PNG, TIFF。
@@ -446,7 +479,7 @@ def save_figure(
     save_kwargs = {
         "dpi": dpi,
         "bbox_inches": "tight",
-        "pad_inches": 0.11,
+        "pad_inches": pad_inches,
         "transparent": transparent
     }
     
@@ -467,7 +500,7 @@ def save_figure(
             format="png",
             dpi=min(dpi, 300),
             bbox_inches="tight",
-            pad_inches=0.11,
+            pad_inches=pad_inches,
             transparent=transparent,
         )
         print(f"[OK] Companion preview PNG saved: {preview_path} (DPI: {min(dpi, 300)})")
@@ -553,16 +586,33 @@ def auto_repel_labels(
 
     xlim = ax.get_xlim()
     ylim = ax.get_ylim()
-    x_span = max(1e-6, xlim[1] - xlim[0])
-    y_span = max(1e-6, ylim[1] - ylim[0])
+    x_is_log = ax.get_xscale() == "log"
+    y_is_log = ax.get_yscale() == "log"
 
     cur_x = np.array(x_coords, dtype=float)
     cur_y = np.array(y_coords, dtype=float)
     orig_x = np.copy(cur_x)
     orig_y = np.copy(cur_y)
 
-    norm_x = (cur_x - xlim[0]) / x_span
-    norm_y = (cur_y - ylim[0]) / y_span
+    if x_is_log:
+        x_lo, x_hi = np.log10(max(1e-30, xlim[0])), np.log10(max(1e-30, xlim[1]))
+        work_x = np.log10(np.maximum(1e-30, cur_x))
+    else:
+        x_lo, x_hi = float(xlim[0]), float(xlim[1])
+        work_x = cur_x
+
+    if y_is_log:
+        y_lo, y_hi = np.log10(max(1e-30, ylim[0])), np.log10(max(1e-30, ylim[1]))
+        work_y = np.log10(np.maximum(1e-30, cur_y))
+    else:
+        y_lo, y_hi = float(ylim[0]), float(ylim[1])
+        work_y = cur_y
+
+    x_span = max(1e-6, x_hi - x_lo)
+    y_span = max(1e-6, y_hi - y_lo)
+
+    norm_x = (work_x - x_lo) / x_span
+    norm_y = (work_y - y_lo) / y_span
 
     # 估计标签在归一化坐标系中的大致尺寸
     w_norm = 0.08
@@ -593,14 +643,19 @@ def auto_repel_labels(
         if not moved:
             break
 
-    res_x = norm_x * x_span + xlim[0]
-    res_y = norm_y * y_span + ylim[0]
+    norm_x = np.clip(norm_x, 0.02, 0.98)
+    norm_y = np.clip(norm_y, 0.02, 0.98)
+
+    work_res_x = norm_x * x_span + x_lo
+    work_res_y = norm_y * y_span + y_lo
+    res_x = (10.0 ** work_res_x) if x_is_log else work_res_x
+    res_y = (10.0 ** work_res_y) if y_is_log else work_res_y
 
     text_objs = []
     for i in range(n):
         ox, oy = orig_x[i], orig_y[i]
         rx, ry = res_x[i], res_y[i]
-        dist_norm = math.sqrt(((rx - ox) / x_span) ** 2 + ((ry - oy) / y_span) ** 2)
+        dist_norm = math.sqrt(((work_res_x[i] - work_x[i]) / x_span) ** 2 + ((work_res_y[i] - work_y[i]) / y_span) ** 2)
 
         bbox_props = dict(boxstyle="round,pad=0.15", facecolor=box_color or "#FFFFFF", edgecolor="none", alpha=0.8) if box_color else None
 
@@ -625,10 +680,13 @@ def generate_latex_snippet(
     生成可直接复制到 Overleaf / LaTeX 的标准 figure 代码环境块 (Copy-Paste Ready)
     """
     import re
-    # 转换 Markdown 格式为 LaTeX 格式
+    # 转换 Markdown 格式为 LaTeX 格式，并保护 $...$ 数学公式内部不被错误转义
     tex_caption = re.sub(r'\*\*(.*?)\*\*', r'\\textbf{\1}', caption)
     tex_caption = re.sub(r'\*(.*?)\*', r'\\textit{\1}', tex_caption)
-    tex_caption = tex_caption.replace("_", "\\_").replace("%", "\\%")
+    parts = re.split(r'(\$[^$]+\$)', tex_caption)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = parts[idx].replace("_", "\\_").replace("%", "\\%")
+    tex_caption = "".join(parts)
 
     env = "figure*" if is_double_column else "figure"
     width_macro = "\\textwidth" if is_double_column else "\\linewidth"

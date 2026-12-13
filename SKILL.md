@@ -106,21 +106,22 @@ python scripts/python/verify_render.py <output_path> --journal <journal_preset>
 ## 常用 CLI 速查 (CLI Cheatsheet)
 
 ```bash
-# 1. AI 多 Seed 训练曲线 + 伴生预览 + LaTeX 代码块
-python scripts/python/plot_benchmark.py --type training --journal neurips-single --preview --latex --output Fig_train.pdf
+# 1. AI 多 Seed 训练曲线 (支持 --smooth EMA 平滑 + 显式列名映射) + 伴生预览 + LaTeX 代码块
+python scripts/python/plot_benchmark.py --type training --smooth 0.85 --journal neurips-single --preview --latex --output Fig_train.pdf
 
 # 2. 通用双对数幂律/收敛阶（带斜率三角形）
 python scripts/python/plot_benchmark.py --type scaling --slope-triangle --xlabel "Mesh Size h" --ylabel "L2 Error" --preview --output Fig_conv.pdf
 
-# 3. 混淆/消融矩阵 & 帕累托前沿
+# 3. 混淆/消融矩阵 & 双向帕累托前沿 (--y-goal min 支持 Loss/FID)
 python scripts/python/plot_benchmark.py --type matrix --journal icml-single --preview --output Fig_matrix.pdf
-python scripts/python/plot_benchmark.py --type pareto --journal neurips-single --preview --output Fig_pareto.pdf
+python scripts/python/plot_benchmark.py --type pareto --y-goal max --journal neurips-single --preview --output Fig_pareto.pdf
 
-# 4. 统计对比（真实 Welch t-test 显著性标注）与通用 ROC 曲线
-python scripts/python/plot_stats.py --type bar --stats --journal nature-single --preview --output Fig_bar.pdf
+# 4. 统计对比（支持 --err sd/sem/ci95、分组柱状图 --hue-col 与真实检验 --stats）与通用 ROC 曲线
+python scripts/python/plot_stats.py --type bar --err sd --stats --journal nature-single --preview --output Fig_bar.pdf
 python scripts/python/plot_stats.py --type roc --journal nature-single --preview --output Fig_roc.pdf
 
-# 5. 多子图拼版与 Figure 1 Hero 门面图
+# 5. 多子图真实拼版 (--panels) 与 Figure 1 Hero 门面图
+python scripts/python/compose_figure.py --panels Fig_a.png Fig_b.png Fig_c.png Fig_d.png --layout 2x2 --journal nature-double --preview --output Fig1_master.pdf
 python scripts/python/compose_figure.py --hero --journal nature-double --preview --output Fig1_hero.pdf
 
 # 6. 像素级视觉质检 & 色盲无障碍审计

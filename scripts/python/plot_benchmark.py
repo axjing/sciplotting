@@ -21,11 +21,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from global_style import (
     apply_journal_style,
     auto_repel_labels,
+    compute_error_summary,
     direct_label_lines,
     format_scientific_log_axis,
     generate_latex_snippet,
     get_figsize,
     get_palette,
+    get_semantic_palette,
     load_tabular_data,
     save_figure,
 )
@@ -98,12 +100,18 @@ def plot_pareto(
     ax,
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
+    y_goal: str = "max",
+    name_col: Optional[str] = None,
+    x_col: Optional[str] = None,
+    y_col: Optional[str] = None,
+    log_x: bool = False,
+    log_y: bool = False,
 ):
-    """绘制帕累托最优前沿图: 凸包边界 + 最优高亮 + 自动标签避让。"""
+    """绘制帕累托最优前沿图: 支持 y_goal='max' (Accuracy) 或 'min' (Loss/FID) + 自动标签避让。"""
     cols = list(df.columns)
-    name_col = "Model" if "Model" in df.columns else cols[0]
-    x_col = "Latency_ms" if "Latency_ms" in df.columns else cols[1]
-    y_col = "Score" if "Score" in df.columns else cols[2]
+    name_col = name_col or ("Model" if "Model" in df.columns else cols[0])
+    x_col = x_col or ("Latency_ms" if "Latency_ms" in df.columns else cols[1])
+    y_col = y_col or ("Score" if "Score" in df.columns else cols[2])
     size_col = "Params_B" if "Params_B" in df.columns else (cols[3] if len(cols) >= 4 else None)
 
     x = df[x_col].values.astype(float)
@@ -113,11 +121,18 @@ def plot_pareto(
 
     sorted_indices = np.argsort(x)
     pareto_indices = []
-    max_y = -float("inf")
-    for idx in sorted_indices:
-        if y[idx] > max_y:
-            pareto_indices.append(idx)
-            max_y = y[idx]
+    if y_goal == "min":
+        best_y = float("inf")
+        for idx in sorted_indices:
+            if y[idx] < best_y:
+                pareto_indices.append(idx)
+                best_y = y[idx]
+    else:
+        best_y = -float("inf")
+        for idx in sorted_indices:
+            if y[idx] > best_y:
+                pareto_indices.append(idx)
+                best_y = y[idx]
 
     non_pareto = [i for i in range(len(x)) if i not in pareto_indices]
 
@@ -134,14 +149,19 @@ def plot_pareto(
             label="Sub-optimal",
         )
 
+    pal_map = get_semantic_palette(models.tolist())
+    frontier_colors = [
+        "#E15759" if ("ours" in str(m).lower() or "proposed" in str(m).lower()) else colors[0]
+        for m in models[pareto_indices]
+    ]
     ax.scatter(
         x[pareto_indices],
         y[pareto_indices],
         s=sizes[pareto_indices] + 8.0,
-        color=colors[0],
+        c=frontier_colors,
         edgecolors="#262626",
         lw=0.8,
-        alpha=0.9,
+        alpha=0.92,
         zorder=4,
         label="Pareto Frontier",
     )
@@ -150,11 +170,18 @@ def plot_pareto(
     py = y[pareto_indices]
     ax.step(px, py, where="post", color=colors[0], linestyle="--", lw=1.0, zorder=3)
 
+    if log_x:
+        ax.set_xscale("log")
+        format_scientific_log_axis(ax, "x")
+    if log_y:
+        ax.set_yscale("log")
+        format_scientific_log_axis(ax, "y")
+
     auto_repel_labels(ax, px.tolist(), py.tolist(), models[pareto_indices].tolist(), fontsize=5.6, color="#262626")
 
     ax.set_xlabel(xlabel or x_col.replace("_", " "))
     ax.set_ylabel(ylabel or y_col.replace("_", " "))
-    ax.legend(frameon=False, loc="lower right", fontsize=6.0)
+    ax.legend(frameon=False, loc="lower right" if y_goal == "max" else "upper right", fontsize=6.0)
 
 
 def plot_scaling_laws(
@@ -164,11 +191,13 @@ def plot_scaling_laws(
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
     slope_triangle: bool = False,
+    x_col: Optional[str] = None,
+    y_col: Optional[str] = None,
 ):
     """绘制通用双对数幂律回归图（支持 AI 标度律与物理/数学收敛阶，真实计算 R^2 与次级刻度）。"""
     cols = list(df.columns)
-    x_col = "Compute_FLOPs" if "Compute_FLOPs" in df.columns else cols[0]
-    y_col = "Test_Loss" if "Test_Loss" in df.columns else cols[1]
+    x_col = x_col or ("Compute_FLOPs" if "Compute_FLOPs" in df.columns else cols[0])
+    y_col = y_col or ("Test_Loss" if "Test_Loss" in df.columns else cols[1])
 
     x_vals = df[x_col].values.astype(float)
     y_vals = df[y_col].values.astype(float)
@@ -239,6 +268,18 @@ def plot_scaling_laws(
     ax.legend(frameon=False, loc="upper right", fontsize=6.0)
 
 
+def _ema_smooth(values: np.ndarray, alpha: float) -> np.ndarray:
+    """Single-pass exponential moving average for noisy training curves."""
+    if alpha <= 0.0 or len(values) == 0:
+        return values
+    alpha = min(0.99, float(alpha))
+    out = np.empty_like(values, dtype=float)
+    out[0] = float(values[0])
+    for i in range(1, len(values)):
+        out[i] = alpha * out[i - 1] + (1.0 - alpha) * float(values[i])
+    return out
+
+
 def plot_training_curves(
     df: pd.DataFrame,
     colors: list,
@@ -246,12 +287,17 @@ def plot_training_curves(
     xlabel: Optional[str] = None,
     ylabel: Optional[str] = None,
     direct_label: bool = True,
+    smooth: float = 0.0,
+    x_col: Optional[str] = None,
+    y_col: Optional[str] = None,
+    group_col: Optional[str] = None,
+    err_type: str = "sd",
 ):
-    """绘制多 Seed 训练/优化轨迹: 均值实线 + 1 SD 置信带 + Tufte 末端直标。"""
+    """绘制多 Seed 训练/优化轨迹: 支持 EMA 平滑 + 均值实线 + SD/SEM/Bootstrap CI 带 + Tufte 末端直标。"""
     cols = list(df.columns)
-    x_col = "Step" if "Step" in df.columns else cols[0]
-    y_col = "Loss" if "Loss" in df.columns else cols[1]
-    grp_col = "Model" if "Model" in df.columns else (cols[2] if len(cols) >= 3 else None)
+    x_col = x_col or ("Step" if "Step" in df.columns else cols[0])
+    y_col = y_col or ("Loss" if "Loss" in df.columns else cols[1])
+    grp_col = group_col or ("Model" if "Model" in df.columns else (cols[2] if len(cols) >= 3 else None))
 
     groups = list(df[grp_col].unique()) if grp_col else ["Run"]
     line_objs = []
@@ -259,22 +305,39 @@ def plot_training_curves(
     for i, g in enumerate(groups):
         sub = df[df[grp_col] == g] if grp_col else df
         grouped = sub.groupby(x_col)[y_col]
-        means = grouped.mean().sort_index()
-        stds = grouped.std().reindex(means.index).fillna(0.0)
-        xs = means.index.values
+        xs = np.array(sorted(grouped.groups.keys()))
+        raw_vals = np.empty(len(xs), dtype=float)
+        lo_vals = np.empty(len(xs), dtype=float)
+        hi_vals = np.empty(len(xs), dtype=float)
+        for xi, x_val in enumerate(xs):
+            center, err_lo, err_hi = compute_error_summary(grouped.get_group(x_val).values, err_type=err_type)
+            raw_vals[xi] = center
+            lo_vals[xi] = center - err_lo
+            hi_vals[xi] = center + err_hi
+
         c = colors[i % len(colors)]
 
-        (line,) = ax.plot(xs, means.values, color=c, lw=1.3, label=str(g), zorder=3)
+        if smooth > 0.0:
+            ax.plot(xs, raw_vals, color=c, lw=0.7, alpha=0.25, zorder=2)
+            main_vals = _ema_smooth(raw_vals, smooth)
+            band_lo = _ema_smooth(lo_vals, smooth)
+            band_hi = _ema_smooth(hi_vals, smooth)
+        else:
+            main_vals = raw_vals
+            band_lo = lo_vals
+            band_hi = hi_vals
+
+        (line,) = ax.plot(xs, main_vals, color=c, lw=1.35, label=str(g), zorder=3)
         line_objs.append(line)
-        if np.any(stds.values > 0):
+        if np.any(band_hi > band_lo):
             ax.fill_between(
                 xs,
-                means.values - stds.values,
-                means.values + stds.values,
+                band_lo,
+                band_hi,
                 color=c,
-                alpha=0.18,
+                alpha=0.14,
                 edgecolor="none",
-                zorder=2,
+                zorder=1,
             )
 
     ax.set_xlabel(xlabel or x_col.replace("_", " "))
@@ -353,11 +416,27 @@ def plot_radar(df: pd.DataFrame, colors: list, fig, figsize):
         ax.plot(angles, values, color=c, linewidth=1.2, label=m_col.replace("_", " "))
         ax.fill(angles, values, color=c, alpha=0.15)
 
+    max_val = max((float(df[c].max()) for c in models_cols), default=100.0)
+    if max_val <= 1.0:
+        r_max = 1.0
+        ticks = [0.25, 0.50, 0.75, 1.00]
+        tick_labels = ["0.25", "0.50", "0.75", "1.00"]
+    elif max_val <= 100.0:
+        r_max = 100.0
+        ticks = [25, 50, 75, 100]
+        tick_labels = ["25", "50", "75", "100"]
+    else:
+        import math
+        mag = 10.0 ** math.floor(math.log10(max_val))
+        r_max = math.ceil((max_val * 1.1) / (mag * 0.5)) * (mag * 0.5)
+        ticks = [round(r_max * k / 4.0, 2) for k in range(1, 5)]
+        tick_labels = [f"{int(t)}" if float(t).is_integer() else f"{t:g}" for t in ticks]
+
     ax.set_xticks(angles[:-1])
     ax.set_xticklabels(categories, fontsize=6.0, color="#262626")
-    ax.set_ylim(0, 100)
-    ax.set_yticks([25, 50, 75, 100])
-    ax.set_yticklabels(["25", "50", "75", "100"], fontsize=5.0, color="#8C8C8C")
+    ax.set_ylim(0, r_max)
+    ax.set_yticks(ticks)
+    ax.set_yticklabels(tick_labels, fontsize=5.0, color="#8C8C8C")
     ax.grid(color="#E2E8F0", linestyle="--", linewidth=0.6)
     ax.spines["polar"].set_color("#CBD5E1")
     ax.legend(loc="upper right", bbox_to_anchor=(1.25, 1.15), frameon=False, fontsize=5.8)
@@ -372,6 +451,15 @@ def main():
         help="图类型: pareto, scaling, training, matrix, radar",
     )
     parser.add_argument("--data", type=str, default=None, help="输入数据路径 (.csv/.tsv/.json/.jsonl)")
+    parser.add_argument("--x-col", type=str, default=None, help="指定 X 轴列名")
+    parser.add_argument("--y-col", type=str, default=None, help="指定 Y 轴列名")
+    parser.add_argument("--group-col", type=str, default=None, help="指定分组/Run 列名 (training)")
+    parser.add_argument("--name-col", type=str, default=None, help="指定模型名称列名 (pareto)")
+    parser.add_argument("--smooth", type=float, default=0.0, help="training 模式 EMA 平滑系数 [0, 0.99)")
+    parser.add_argument("--err", choices=["sd", "sem", "ci95", "bootstrap"], default="sd", help="training 模式误差带度量 (默认 sd)")
+    parser.add_argument("--y-goal", choices=["max", "min"], default="max", help="pareto 模式 Y 轴优化方向 (max=越大越好, min=越小越好)")
+    parser.add_argument("--log-x", action="store_true", help="pareto 模式下 X 轴使用对数坐标")
+    parser.add_argument("--log-y", action="store_true", help="pareto 模式下 Y 轴使用对数坐标")
     parser.add_argument("--journal", type=str, default="neurips-single", help="目标顶会/期刊预设")
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称")
     parser.add_argument("--output", type=str, default="Fig_benchmark.pdf", help="导出文件路径")
@@ -400,11 +488,11 @@ def main():
     else:
         fig, ax = plt.subplots(figsize=figsize)
         if args.type == "pareto":
-            plot_pareto(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel)
+            plot_pareto(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel, y_goal=args.y_goal, name_col=args.name_col, x_col=args.x_col, y_col=args.y_col, log_x=args.log_x, log_y=args.log_y)
         elif args.type == "scaling":
-            plot_scaling_laws(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel, slope_triangle=args.slope_triangle)
+            plot_scaling_laws(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel, slope_triangle=args.slope_triangle, x_col=args.x_col, y_col=args.y_col)
         elif args.type == "training":
-            plot_training_curves(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel, direct_label=not args.no_direct_label)
+            plot_training_curves(df, colors, ax, xlabel=args.xlabel, ylabel=args.ylabel, direct_label=not args.no_direct_label, smooth=args.smooth, x_col=args.x_col, y_col=args.y_col, group_col=args.group_col, err_type=args.err)
         elif args.type == "matrix":
             cmap_name = args.palette if args.palette in {"viridis", "plasma", "cividis", "inferno", "magma", "RdBu", "PRGn"} else "viridis"
             plot_matrix(df, ax, fig, cmap_name=cmap_name, xlabel=args.xlabel, ylabel=args.ylabel)

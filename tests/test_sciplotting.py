@@ -30,7 +30,7 @@ from global_style import (
 )
 from check_palette import audit_palette
 from verify_render import audit_rendered_image
-from compose_figure import build_demo_figure, build_hero_figure, FigureComposer
+from compose_figure import build_demo_figure, build_hero_figure, build_panels_figure, FigureComposer
 import plot_stats
 import plot_benchmark
 from plot_stats import generate_synthetic_data
@@ -129,6 +129,15 @@ class TestPaletteAuditor(unittest.TestCase):
         report = audit_palette(bad_palette, "bad_rg")
         self.assertFalse(report["overall_pass"])
         self.assertGreater(len(report["issues"]), 0)
+
+    def test_sequential_and_diverging_palette_audits(self):
+        for name in ("viridis", "cividis", "RdBu", "PRGn"):
+            with self.subTest(palette=name):
+                rep = audit_palette(get_palette(name), name)
+                self.assertTrue(rep["overall_pass"], f"Expected {name} to pass: {rep['issues']}")
+        non_monotonic = ["#101010", "#FFFFFF", "#202020", "#E0E0E0"]
+        bad_seq = audit_palette(non_monotonic, "bad_seq", kind="sequential")
+        self.assertFalse(bad_seq["overall_pass"])
 
 
 class TestPlotGenerators(unittest.TestCase):
@@ -334,6 +343,144 @@ class TestUniversalPrimitivesAndSafety(unittest.TestCase):
         plot_benchmark.plot_matrix(df_mat, ax_mat, fig_mat)
         self.assertEqual(len(ax_mat.texts), 16)
         plt.close(fig_mat)
+
+    def test_grouped_bar_err_modes_and_wandb_cols(self):
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        df_grouped = pd.DataFrame({
+            "Benchmark": ["MMLU", "MMLU", "MMLU", "GSM8K", "GSM8K", "GSM8K"] * 2,
+            "Score": [61.0, 62.0, 63.0, 52.0, 54.0, 53.0, 74.0, 75.0, 76.0, 71.0, 72.0, 73.0],
+            "Model": ["Base"] * 6 + ["Ours"] * 6,
+        })
+        fig, ax = setup_figure("neurips-single")
+        plot_stats.plot_bar(df_grouped, get_palette("nature_main_5"), ax, "Score", "Benchmark", err_type="ci95", hue_col="Model")
+        self.assertIsNotNone(ax.get_legend())
+        plt.close(fig)
+
+        # W&B-style multi-column DataFrame with explicit col mapping + EMA smooth
+        df_wb = pd.DataFrame({
+            "wall_time": [1, 2, 3, 4, 1, 2, 3, 4],
+            "step": [0, 100, 200, 300, 0, 100, 200, 300],
+            "eval_loss": [2.4, 1.8, 1.4, 1.1, 2.4, 1.5, 0.9, 0.6],
+            "run": ["base"] * 4 + ["ours"] * 4,
+        })
+        fig2, ax2 = setup_figure("neurips-single")
+        plot_benchmark.plot_training_curves(df_wb, get_palette("nature_main_5"), ax2, smooth=0.8, x_col="step", y_col="eval_loss", group_col="run")
+        self.assertGreaterEqual(len(ax2.lines), 4)
+        plt.close(fig2)
+
+        # Pareto with lower-is-better y_goal="min"
+        df_p = pd.DataFrame({"Model": ["A", "B", "C"], "FLOPs": [10.0, 20.0, 30.0], "Loss": [2.5, 2.8, 1.9]})
+        fig3, ax3 = setup_figure("icml-single")
+        plot_benchmark.plot_pareto(df_p, get_palette("nature_main_5"), ax3, y_goal="min")
+        step_lines = [ln for ln in ax3.lines if ln.get_linestyle() == "--"]
+        self.assertEqual(len(step_lines[0].get_xdata()), 2)  # A (2.5) and C (1.9); B (2.8) dominated
+        plt.close(fig3)
+
+    def test_compose_panels_from_existing_files(self):
+        import matplotlib.pyplot as plt
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p1 = os.path.join(tmpdir, "p1.png")
+            p2 = os.path.join(tmpdir, "p2.png")
+            for idx, p in enumerate((p1, p2)):
+                fig, ax = setup_figure("nature-single")
+                ax.plot([0, 1, 2], [idx + 1, idx + 2, idx + 1.5], color="#174EA6")
+                save_figure(fig, p)
+                plt.close(fig)
+
+            out_pdf = os.path.join(tmpdir, "master.pdf")
+            res = build_panels_figure([p1, p2], journal="nature-double", output_path=out_pdf, layout="1x2", preview_png=True)
+            self.assertTrue(os.path.exists(res["output"]))
+            qc = audit_rendered_image(out_pdf, journal_key="nature-double")
+            self.assertEqual(qc["status"], "PASS")
+
+    def test_log_repel_and_math_safe_latex_snippet(self):
+        import matplotlib.pyplot as plt
+
+        fig, ax = setup_figure("icml-single")
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(1e18, 1e24)
+        ax.set_ylim(0.5, 5.0)
+        texts = auto_repel_labels(ax, [1e19, 1.1e19, 1e22], [2.5, 2.52, 1.4], ["M1", "M2", "M3"])
+        self.assertEqual(len(texts), 3)
+        for t in texts:
+            tx, ty = t.get_position()
+            self.assertGreater(tx, 0.0)
+            self.assertGreater(ty, 0.0)
+        plt.close(fig)
+
+        snip = generate_latex_snippet(
+            "fig_1.pdf",
+            r"**Headline_v1** with $\mathcal{L}_{\text{train}} = 0.5$ and 95% CI.",
+            label="fig:math",
+        )
+        self.assertIn(r"Headline\_v1", snip)
+        self.assertIn(r"95\%", snip)
+        self.assertIn(r"$\mathcal{L}_{\text{train}} = 0.5$", snip)
+        self.assertNotIn(r"\_{\text{train}}", snip)
+
+    def test_radar_adaptive_scale_log_pareto_and_bootstrap_ci(self):
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        df_unit = pd.DataFrame({"Metric": ["A", "B", "C", "D"], "M1": [0.72, 0.81, 0.65, 0.78]})
+        fig_u = plt.figure(figsize=(3.5, 3.5))
+        plot_benchmark.plot_radar(df_unit, get_palette("nature_main_5"), fig_u, (3.5, 3.5))
+        self.assertLessEqual(fig_u.axes[0].get_ylim()[1], 1.01)
+        plt.close(fig_u)
+
+        df_elo = pd.DataFrame({"Metric": ["A", "B", "C", "D"], "M1": [1120.0, 1340.0, 1280.0, 1450.0]})
+        fig_e = plt.figure(figsize=(3.5, 3.5))
+        plot_benchmark.plot_radar(df_elo, get_palette("nature_main_5"), fig_e, (3.5, 3.5))
+        self.assertGreaterEqual(fig_e.axes[0].get_ylim()[1], 1450.0)
+        plt.close(fig_e)
+
+        df_p = generate_benchmark_data("pareto")
+        fig_p, ax_p = setup_figure("neurips-single")
+        plot_benchmark.plot_pareto(df_p, get_palette("nature_main_5"), ax_p, log_x=True)
+        self.assertEqual(ax_p.get_xscale(), "log")
+        plt.close(fig_p)
+
+        df_tr = generate_benchmark_data("training")
+        fig_t, ax_t = setup_figure("neurips-single")
+        plot_benchmark.plot_training_curves(df_tr, get_palette("nature_main_5"), ax_t, smooth=0.8, err_type="bootstrap")
+        self.assertGreaterEqual(len(ax_t.collections), 3)
+        plt.close(fig_t)
+
+        df_bar = generate_synthetic_data("bar")
+        fig_b, ax_b = setup_figure("nature-single")
+        plot_stats.plot_bar(df_bar, get_palette("nature_main_5"), ax_b, "Value", "Group", err_type="bootstrap")
+        self.assertGreaterEqual(len(ax_b.patches), 4)
+        plt.close(fig_b)
+
+    def test_verify_render_effective_tight_patch_and_composer_label_alignment(self):
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_png = os.path.join(tmpdir, "clipped.png")
+            arr = np.full((600, 1000, 3), 255, dtype=np.uint8)
+            arr[:, :8, :] = 10  # heavy dark strip on left border
+            Image.fromarray(arr).save(bad_png)
+            rep = audit_rendered_image(bad_png, journal_key="nature-single")
+            self.assertEqual(rep["status"], "WARN")
+            self.assertTrue(any("pad_inches" in c for c in rep["self_healing_code"]))
+
+        composer = FigureComposer(journal="nature-double", nrows=2, ncols=2, aspect_ratio=0.72)
+        composer.add_subplot(0, slice(0, 2), plot_func=lambda ax: ax.plot([0, 1], [0, 1]))
+        composer.add_subplot(1, 0, plot_func=lambda ax: ax.plot([0, 1], [0, 1]))
+        composer.add_subplot(1, 1, plot_func=lambda ax: ax.plot([0, 1], [0, 1]))
+        composer.align_panel_labels()
+        p0, p1 = composer.panels[0], composer.panels[1]
+        pos0, pos1 = p0["ax"].get_position(), p1["ax"].get_position()
+        x_fig0 = pos0.x0 + p0["text_obj"].get_position()[0] * pos0.width
+        x_fig1 = pos1.x0 + p1["text_obj"].get_position()[0] * pos1.width
+        self.assertAlmostEqual(x_fig0, x_fig1, places=5)
+        import matplotlib.pyplot as plt
+        plt.close(composer.fig)
 
 
 if __name__ == "__main__":

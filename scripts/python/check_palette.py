@@ -112,73 +112,129 @@ def delta_e(rgb1: Tuple[float, float, float], rgb2: Tuple[float, float, float]) 
     return math.sqrt((lab1[0] - lab2[0]) ** 2 + (lab1[1] - lab2[1]) ** 2 + (lab1[2] - lab2[2]) ** 2)
 
 
-def audit_palette(colors: List[str], palette_name: str = "custom", strict: bool = False) -> Dict:
-    """全面审计色板并生成结构化诊断结果"""
+def _infer_palette_kind(palette_name: str, kind: str = "auto") -> str:
+    """Resolve palette kind (categorical / sequential / diverging) from palettes.json when auto."""
+    if kind != "auto":
+        return kind
+    try:
+        data = load_palettes()
+        for cat in ("sequential", "diverging", "categorical"):
+            if isinstance(data.get(cat), dict) and palette_name in data[cat]:
+                return cat
+    except Exception:
+        pass
+    return "categorical"
+
+
+def audit_palette(colors: List[str], palette_name: str = "custom", strict: bool = False, kind: str = "auto") -> Dict:
+    """全面审计色板并生成结构化诊断结果（支持分类 / 连续 / 双极分歧色板分流校验）。"""
     rgb_list = [hex_to_rgb(c) for c in colors]
     n = len(colors)
     issues = []
     warnings = []
+    palette_kind = _infer_palette_kind(palette_name, kind=kind)
+    luminances = [get_luminance(rgb) for rgb in rgb_list]
 
-    # 1. 颜色数量校验
-    if n > 8:
-        warnings.append(f"单图分类颜色数达到 {n} 种 (>8)，超出人类短时工作记忆负荷，建议拆分为分面子图或改用辅助线型。")
-    elif n > 5:
-        warnings.append(f"单图分类颜色数为 {n} 种，建议在主图中尽量压缩至 ≤ 5 种。")
-
-    # 2. 红绿对立检测
+    # 1. 红绿对立检测 (对离散分类色及仅含两端极值的比较)
     has_pure_red = any((rgb[0] > 0.8 and rgb[1] < 0.25 and rgb[2] < 0.25) for rgb in rgb_list)
     has_pure_green = any((rgb[1] > 0.7 and rgb[0] < 0.3) for rgb in rgb_list)
-    if has_pure_red and has_pure_green:
+    if palette_kind == "categorical" and has_pure_red and has_pure_green:
         issues.append("检测到高饱和纯红与纯绿直接对比组合，违反色盲无障碍强制红线！")
 
-    # 3. 相对亮度与灰度可区分性
-    luminances = [get_luminance(rgb) for rgb in rgb_list]
-    gray_conflicts = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            lum_diff = abs(luminances[i] - luminances[j])
-            if lum_diff < 0.05:
-                gray_conflicts.append((colors[i], colors[j], round(lum_diff, 3)))
-    if gray_conflicts:
-        warnings.append(f"存在 {len(gray_conflicts)} 对颜色在黑白灰度打印下相对亮度差 < 0.05，转灰度后极难分辨 (如 {gray_conflicts[0][0]} 与 {gray_conflicts[0][1]})。")
-
-    # 4. 色盲仿真下的辨识度 (Delta E 矩阵)
     cvd_results = {}
-    for cvd in ["deuteranopia", "protanopia", "tritanopia"]:
-        sim_rgbs = [simulate_colorblindness(rgb, cvd) for rgb in rgb_list]
-        min_dist = float("inf")
-        conflicts = []
+
+    if palette_kind == "sequential":
+        tol = 0.02
+        is_inc = all(luminances[i + 1] >= luminances[i] - tol for i in range(n - 1))
+        is_dec = all(luminances[i + 1] <= luminances[i] + tol for i in range(n - 1))
+        if n >= 3 and not (is_inc or is_dec):
+            issues.append("连续色板相对亮度非单调变化（存在类似 Jet/Rainbow 的伪边界跃变风险）！")
+        lum_span = (max(luminances) - min(luminances)) if luminances else 0.0
+        if lum_span < 0.45:
+            warnings.append(f"连续色板亮度动态范围偏窄 ({lum_span:.2f} < 0.45)，灰度印刷层次可能不足。")
+
+        for cvd in ["deuteranopia", "protanopia", "tritanopia"]:
+            sim_rgbs = [simulate_colorblindness(rgb, cvd) for rgb in rgb_list]
+            end_de = delta_e(sim_rgbs[0], sim_rgbs[-1]) if n >= 2 else 0.0
+            thresh = 20.0 if cvd in ["deuteranopia", "protanopia"] else (15.0 if strict else 10.0)
+            safe = end_de >= thresh
+            conflicts = [] if safe else [(colors[0], colors[-1], round(end_de, 1))]
+            cvd_results[cvd] = {"min_delta_e": round(end_de, 1), "safe": safe, "conflicts": conflicts}
+            if not safe:
+                if cvd in ["deuteranopia", "protanopia"] or strict:
+                    issues.append(f"连续色板在 {cvd} 仿真下首尾端色差仅 {round(end_de, 1)} (< {thresh})！")
+                else:
+                    warnings.append(f"连续色板在 tritanopia 仿真下首尾端色差偏低 ({round(end_de, 1)})。")
+
+    elif palette_kind == "diverging":
+        if n >= 3:
+            mid = n // 2
+            if luminances[mid] <= max(luminances[0], luminances[-1]) + 0.15:
+                warnings.append("双极分歧色板中点相对亮度未显著高于两端极值，中心零点视觉锚定偏弱。")
+        for cvd in ["deuteranopia", "protanopia", "tritanopia"]:
+            sim_rgbs = [simulate_colorblindness(rgb, cvd) for rgb in rgb_list]
+            wing_des = [delta_e(sim_rgbs[i], sim_rgbs[n - 1 - i]) for i in range(max(1, n // 2))]
+            best_sep = max(wing_des) if wing_des else 0.0
+            thresh = 10.0 if cvd in ["deuteranopia", "protanopia"] else (8.0 if strict else 6.0)
+            safe = best_sep >= thresh
+            conflicts = [] if safe else [(colors[0], colors[-1], round(best_sep, 1))]
+            cvd_results[cvd] = {"min_delta_e": round(best_sep, 1), "safe": safe, "conflicts": conflicts}
+            if not safe:
+                if cvd in ["deuteranopia", "protanopia"] or strict:
+                    issues.append(f"双极色板在 {cvd} 仿真下正负两翼最大色差仅 {round(best_sep, 1)} (< {thresh})！")
+                else:
+                    warnings.append(f"双极色板在 tritanopia 仿真下两翼色差偏低 ({round(best_sep, 1)})。")
+
+    else:
+        # 离散分类色板校验
+        if n > 8:
+            warnings.append(f"单图分类颜色数达到 {n} 种 (>8)，超出人类短时工作记忆负荷，建议拆分为分面子图或改用辅助线型。")
+        elif n > 5:
+            warnings.append(f"单图分类颜色数为 {n} 种，建议在主图中尽量压缩至 ≤ 5 种。")
+
+        gray_conflicts = []
         for i in range(n):
             for j in range(i + 1, n):
-                d = delta_e(sim_rgbs[i], sim_rgbs[j])
-                if d < min_dist:
-                    min_dist = d
-                # 设定阈值: 红绿色盲 (Deuteranopia/Protanopia) 严格门槛 10.0
-                # 蓝黄色盲 (Tritanopia) 极罕见 (<0.01%)，严格模式下阈值 8.0，常规下 6.0
-                thresh = 10.0 if cvd in ["deuteranopia", "protanopia"] else (8.0 if strict else 5.5)
-                if d < thresh:
-                    conflicts.append((colors[i], colors[j], round(d, 1)))
+                lum_diff = abs(luminances[i] - luminances[j])
+                if lum_diff < 0.05:
+                    gray_conflicts.append((colors[i], colors[j], round(lum_diff, 3)))
+        if gray_conflicts:
+            warnings.append(f"存在 {len(gray_conflicts)} 对颜色在黑白灰度打印下相对亮度差 < 0.05，转灰度后极难分辨 (如 {gray_conflicts[0][0]} 与 {gray_conflicts[0][1]})。")
 
-        safe = len(conflicts) == 0
-        cvd_results[cvd] = {
-            "min_delta_e": round(min_dist, 1),
-            "safe": safe,
-            "conflicts": conflicts,
-        }
+        for cvd in ["deuteranopia", "protanopia", "tritanopia"]:
+            sim_rgbs = [simulate_colorblindness(rgb, cvd) for rgb in rgb_list]
+            min_dist = float("inf")
+            conflicts = []
+            for i in range(n):
+                for j in range(i + 1, n):
+                    d = delta_e(sim_rgbs[i], sim_rgbs[j])
+                    if d < min_dist:
+                        min_dist = d
+                    thresh = 10.0 if cvd in ["deuteranopia", "protanopia"] else (8.0 if strict else 5.5)
+                    if d < thresh:
+                        conflicts.append((colors[i], colors[j], round(d, 1)))
 
-        if not safe:
-            if cvd in ["deuteranopia", "protanopia"]:
-                issues.append(f"在 {cvd} (红绿色盲) 仿真下，存在 {len(conflicts)} 对颜色色差 Delta E < 10，严重混淆 (例如 {conflicts[0][0]} 与 {conflicts[0][1]})！")
-            else:
-                if strict:
-                    issues.append(f"在 tritanopia (蓝黄色盲) 仿真下，存在 {len(conflicts)} 对颜色色差 Delta E < 8.0 (严格模式拦截)")
+            safe = len(conflicts) == 0
+            cvd_results[cvd] = {
+                "min_delta_e": round(min_dist if min_dist != float("inf") else 0.0, 1),
+                "safe": safe,
+                "conflicts": conflicts,
+            }
+
+            if not safe:
+                if cvd in ["deuteranopia", "protanopia"]:
+                    issues.append(f"在 {cvd} (红绿色盲) 仿真下，存在 {len(conflicts)} 对颜色色差 Delta E < 10，严重混淆 (例如 {conflicts[0][0]} 与 {conflicts[0][1]})！")
                 else:
-                    warnings.append(f"在 tritanopia (蓝黄色盲) 仿真下存在轻度色差压缩 (最小色差: {round(min_dist, 1)})，但红绿色盲全面安全。")
+                    if strict:
+                        issues.append(f"在 tritanopia (蓝黄色盲) 仿真下，存在 {len(conflicts)} 对颜色色差 Delta E < 8.0 (严格模式拦截)")
+                    else:
+                        warnings.append(f"在 tritanopia (蓝黄色盲) 仿真下存在轻度色差压缩 (最小色差: {round(min_dist, 1)})，但红绿色盲全面安全。")
 
     overall_pass = len(issues) == 0
 
     return {
         "palette_name": palette_name,
+        "palette_kind": palette_kind,
         "colors": colors,
         "n_colors": n,
         "luminances": [round(l, 3) for l in luminances],
@@ -244,7 +300,9 @@ def main():
     parser.add_argument("--palette", type=str, default="nature_main_5", help="色板名称 (如 nature_main_5, okabe_ito_8)")
     parser.add_argument("--custom", type=str, default=None, help="自定义色值列表 (逗号分隔，如 '#4E79A7,#F28E2B,#E15759')")
     parser.add_argument("--format", choices=["markdown", "json", "text"], default="markdown", help="输出报告格式")
+    parser.add_argument("--kind", choices=["auto", "categorical", "sequential", "diverging"], default="auto", help="色板类型（auto 时自动按 palettes.json 归属分流校验）")
     parser.add_argument("--strict", action="store_true", help="启用严格蓝黄色盲过滤模式")
+    parser.add_argument("--no-fail", action="store_true", help="即使校验不通过也以退出码 0 结束")
     parser.add_argument("--output", type=str, default=None, help="保存报告至指定文件")
     args = parser.parse_args()
 
@@ -256,14 +314,19 @@ def main():
         colors = get_palette(args.palette)
         name = args.palette
 
-    report = audit_palette(colors, palette_name=name, strict=args.strict)
+    report = audit_palette(colors, palette_name=name, strict=args.strict, kind=args.kind)
 
     if args.format == "json":
         out_content = json.dumps(report, indent=2, ensure_ascii=False)
     elif args.format == "markdown":
         out_content = format_markdown_report(report)
     else:
-        out_content = f"Palette: {name}\nPass: {report['overall_pass']}\nIssues: {len(report['issues'])}\nWarnings: {len(report['warnings'])}"
+        out_content = (
+            f"Palette: {name} ({report['palette_kind']})\n"
+            f"Pass: {report['overall_pass']}\n"
+            f"Issues: {len(report['issues'])}\n"
+            f"Warnings: {len(report['warnings'])}"
+        )
 
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
@@ -271,6 +334,9 @@ def main():
         print(f"[OK] Audit report saved to: {args.output}")
     else:
         print(out_content)
+
+    if not report["overall_pass"] and not args.no_fail:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
